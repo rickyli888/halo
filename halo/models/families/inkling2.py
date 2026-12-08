@@ -1,7 +1,8 @@
 """Inkling 2's patched forwards, on its classes and on Inkling-2-Mini's copies of them: the router and Mini's message
 gates at the run dtype, the compact relative logits ``inkling2_relative_flex`` reads, short convolutions whose taps
 stop at the start of each packed document, and under ``HALO_INKLING2_KERNELS`` the unweighted norm on torch's fused
-kernel and the block and message attention residuals on one Triton kernel per direction, else as plain matmuls."""
+kernel and the attention residuals, short convolutions, L2 clips, output gates and message gates on Triton kernels,
+one launch per direction each, else as upstream's ops."""
 
 from __future__ import annotations
 
@@ -18,6 +19,10 @@ import transformers.models.inkling2_loop.modeling_inkling2_loop as inkling2_loop
 
 from halo.env import env_flag
 from halo.kernels.attention_residual import MAX_STATES, attention_residual, warm_attention_residual_kernels
+from halo.kernels.l2_clip import l2_clip, warm_l2_clip_kernels
+from halo.kernels.message_gate import message_gate_input, message_gate_mix, warm_message_gate_kernels
+from halo.kernels.short_convolution import short_convolution, warm_short_convolution_kernels
+from halo.kernels.sigmoid_gate import sigmoid_gate, warm_sigmoid_gate_kernels
 from halo.log import warn_once
 from halo.models.attention.inkling2_relative_flex import INKLING2_RELATIVE_FLEX
 from halo.models.gradient_checkpointing import patch_layer_forward
@@ -49,6 +54,19 @@ _RESIDUAL_CLASSES = (
     inkling2_loop_modeling.Inkling2LoopMessageAttentionResidual,
 )
 
+
+def _family_classes(name: str) -> tuple[type[nn.Module], ...]:
+    return getattr(inkling2_modeling, f"Inkling2{name}"), getattr(inkling2_loop_modeling, f"Inkling2Loop{name}")
+
+
+_SHORT_CONVOLUTION_CLASSES = _family_classes("ShortConvolution")
+_DYNAMIC_SHORT_CONVOLUTION_CLASSES = _family_classes("DynamicShortConvolution")
+_SCALED_L2_CLIP_CLASSES = _family_classes("ScaledL2Clip") + _family_classes("LogScaledL2Clip")
+_LOG_SCALED_L2_CLIP_CLASSES = _family_classes("LogScaledL2Clip")
+_L2_CLIP_CLASSES = _family_classes("L2Clip")
+_KEY_VALUE_PROJECTION_CLASSES = _family_classes("KeyValueProjection")
+_GATED_OUTPUT_PROJECTION_CLASSES = _family_classes("GatedOutputProjection")
+
 # The input dtypes whose norm upstream computes in fp32 and rounds once, as torch's fused kernel does.
 _FUSED_NORM_DTYPES = (torch.bfloat16, torch.float16, torch.float32)
 
@@ -71,6 +89,17 @@ def uses_inkling2_kernels() -> bool:
     """Read per call, so a test or an A/B toggles without reinstalling. Under autocast upstream's matmuls run in the
     autocast dtype, which neither fused path computes, so autocast takes upstream's forms."""
     return env_flag("HALO_INKLING2_KERNELS", True) and not torch.is_autocast_enabled("cuda")
+
+
+def _runs_kernel(states: torch.Tensor, *parameters: nn.Parameter) -> bool:
+    """Whether a CUDA input in a dtype the layer kernels take runs them: their backward reaches inputs only, so a
+    trained parameter of the layer takes upstream's forward, as do the knob off and autocast."""
+    return (
+        states.is_cuda
+        and states.dtype in _FUSED_NORM_DTYPES
+        and uses_inkling2_kernels()
+        and not any(parameter.requires_grad for parameter in parameters)
+    )
 
 
 def _attention_residual(self, block_states, partial_block_states, queries):
@@ -116,8 +145,15 @@ def _gate_projection(linear: nn.Module, inputs: torch.Tensor) -> torch.Tensor:
 
 def _message_gate_forward(self, hidden_states: torch.Tensor, message: torch.Tensor) -> torch.Tensor:
     """Inkling-2-Mini's ``(1 - forget) * hidden + gain * message``. Upstream runs the two gate projections on fp32
-    inputs against the weights it pins to fp32, which the run dtype casts."""
+    inputs against the weights it pins to fp32, which the run dtype casts. Under the kernels the norms and the mix
+    each take one launch around the three projections."""
     hidden_states, message = hidden_states.float(), message.float()
+    if _runs_kernel(hidden_states):
+        gate_inputs = message_gate_input(hidden_states, message, self.norm.eps, self.down_proj.weight.dtype)
+        gate_hidden_states = self.down_proj(gate_inputs).float()
+        forget = self.forget_gate_proj(gate_hidden_states.to(self.forget_gate_proj.weight.dtype))
+        gain = self.message_gate_proj(gate_hidden_states.to(self.message_gate_proj.weight.dtype))
+        return message_gate_mix(hidden_states, message, forget, gain)
     gate_hidden_states = torch.cat([self.norm(hidden_states), self.norm(message)], dim=-1)
     gate_hidden_states = self.down_proj(gate_hidden_states.to(self.down_proj.weight.dtype)).float()
     forget_gate = torch.tanh(_gate_projection(self.forget_gate_proj, gate_hidden_states))
@@ -139,6 +175,60 @@ def _unweighted_rms_norm_forward(self, hidden_states: torch.Tensor) -> torch.Ten
     if hidden_states.dtype not in _FUSED_NORM_DTYPES or not uses_inkling2_kernels():
         return UPSTREAM_UNWEIGHTED_RMS_NORM_FORWARD(self, hidden_states)
     return F.rms_norm(hidden_states, (hidden_states.shape[-1],), None, self.eps)
+
+
+def _l2_clip_forward(upstream):
+    """``L2Clip`` on the clip kernel."""
+
+    def forward(self, hidden_states):
+        if not _runs_kernel(hidden_states):
+            return upstream(self, hidden_states)
+        return l2_clip(hidden_states, self.threshold)
+
+    return forward
+
+
+def _scaled_l2_clip_forward(upstream):
+    """``ScaledL2Clip`` on the clip kernel, its scale frozen."""
+
+    def forward(self, hidden_states, position_ids=None):
+        if not _runs_kernel(hidden_states, self.scale):
+            return upstream(self, hidden_states, position_ids)
+        return l2_clip(hidden_states, self.threshold, self.scale)
+
+    return forward
+
+
+def _log_scaled_l2_clip_forward(upstream):
+    """``LogScaledL2Clip`` on the clip kernel: the scaled clip rounded to the input dtype, then the log-scale of each
+    token's position, in one launch."""
+
+    def forward(self, hidden_states, position_ids):
+        if not _runs_kernel(hidden_states, self.scale) or position_ids.dim() != 2:
+            return upstream(self, hidden_states, position_ids)
+        log_scale = self.log_scale
+        return l2_clip(
+            hidden_states,
+            self.l2_clip.threshold,
+            self.scale,
+            position_ids,
+            log_scale.log_scaling_alpha,
+            float(log_scale.log_scaling_n_floor),
+        )
+
+    return forward
+
+
+def _gated_output_projection_forward(upstream):
+    """The attention output gated by the sigmoid of its layer input's projection, on the gate kernel, before the
+    output projection."""
+
+    def forward(self, attn_output, hidden_states):
+        if not _runs_kernel(attn_output):
+            return upstream(self, attn_output, hidden_states)
+        return self.linear(sigmoid_gate(attn_output, self.gate_proj(hidden_states)))
+
+    return forward
 
 
 def _relative_distance_forward(upstream):
@@ -256,11 +346,16 @@ def _layer_crossing_taps(convolution, hidden_states: torch.Tensor) -> tuple[tupl
 
 def _short_convolution_forward(upstream):
     """On a packed row, the upstream convolution less the taps that reach into the previous document; a row holding
-    one document runs the upstream forward."""
+    one document runs the upstream forward. Under the kernels, either in one launch, the taps stopped by position; a
+    ``seq_idx``, which upstream reads, keeps upstream's forward."""
 
     @takes_legacy_cache_names
     def forward(self, hidden_states, dynamic_input=None, cache=None, conv_mask=None, cache_offset=0, **kwargs):
         taps = () if cache is not None else _layer_crossing_taps(self, hidden_states)
+        if cache is None and kwargs.get("seq_idx") is None and _runs_kernel(hidden_states, self.conv1d.weight):
+            positions = self.document_positions if taps else None
+            divisor = math.sqrt(self.conv_kernel_size + 1)
+            return short_convolution(hidden_states, self.conv1d.weight.squeeze(1), None, conv_mask, positions, divisor)
         if not taps:
             return upstream(
                 self,
@@ -288,11 +383,18 @@ def _short_convolution_forward(upstream):
 
 def _dynamic_short_convolution_forward(upstream):
     """On a packed row, the upstream convolution with each tap's weight zeroed where it reaches into the previous
-    document; a row holding one document runs the upstream forward."""
+    document; a row holding one document runs the upstream forward. Under the kernels, either in one launch past the
+    tap projection, the taps stopped by position."""
 
     @takes_legacy_cache_names
     def forward(self, hidden_states, dynamic_input, cache=None, conv_mask=None, cache_offset=0, **kwargs):
         taps = () if cache is not None else _layer_crossing_taps(self, hidden_states)
+        if cache is None and kwargs.get("seq_idx") is None and _runs_kernel(hidden_states, self.static_weight):
+            batch_size, seq_len, _ = hidden_states.shape
+            dynamic = self.weight_proj(dynamic_input).view(batch_size, seq_len, self.num_heads, self.conv_kernel_size)
+            positions = self.document_positions if taps else None
+            divisor = math.sqrt(2 * self.conv_kernel_size + 1)
+            return short_convolution(hidden_states, self.static_weight, dynamic, conv_mask, positions, divisor)
         if not taps:
             return upstream(
                 self,
@@ -342,6 +444,10 @@ def _patch_module(modeling, prefix: str, decoder_layers: tuple[str, ...]) -> Non
         "relative_position_bias": cls("RelativePositionBias").forward,
         "short_convolution": cls("ShortConvolution").forward,
         "dynamic_short_convolution": cls("DynamicShortConvolution").forward,
+        "l2_clip": cls("L2Clip").forward,
+        "scaled_l2_clip": cls("ScaledL2Clip").forward,
+        "log_scaled_l2_clip": cls("LogScaledL2Clip").forward,
+        "gated_output_projection": cls("GatedOutputProjection").forward,
     }
     verify_upstream_parameters(router.forward, ("self", "hidden_states"), "_router_forward")
     verify_upstream_parameters(
@@ -355,6 +461,14 @@ def _patch_module(modeling, prefix: str, decoder_layers: tuple[str, ...]) -> Non
     verify_upstream_parameters(upstream["short_convolution"], _CONVOLUTION_PARAMETERS, "_short_convolution_forward")
     verify_upstream_parameters(
         upstream["dynamic_short_convolution"], _CONVOLUTION_PARAMETERS, "_dynamic_short_convolution_forward"
+    )
+    verify_upstream_parameters(upstream["l2_clip"], ("self", "hidden_states"), "_l2_clip_forward")
+    for name in ("scaled_l2_clip", "log_scaled_l2_clip"):
+        verify_upstream_parameters(upstream[name], ("self", "hidden_states", "position_ids"), f"_{name}_forward")
+    verify_upstream_parameters(
+        upstream["gated_output_projection"],
+        ("self", "attn_output", "hidden_states"),
+        "_gated_output_projection_forward",
     )
     verify_upstream_parameters(
         cls("BlockAttentionResidual").forward,
@@ -374,6 +488,12 @@ def _patch_module(modeling, prefix: str, decoder_layers: tuple[str, ...]) -> Non
     patch_layer_forward(cls("ShortConvolution"), _short_convolution_forward(upstream["short_convolution"]))
     patch_layer_forward(
         cls("DynamicShortConvolution"), _dynamic_short_convolution_forward(upstream["dynamic_short_convolution"])
+    )
+    patch_layer_forward(cls("L2Clip"), _l2_clip_forward(upstream["l2_clip"]))
+    patch_layer_forward(cls("ScaledL2Clip"), _scaled_l2_clip_forward(upstream["scaled_l2_clip"]))
+    patch_layer_forward(cls("LogScaledL2Clip"), _log_scaled_l2_clip_forward(upstream["log_scaled_l2_clip"]))
+    patch_layer_forward(
+        cls("GatedOutputProjection"), _gated_output_projection_forward(upstream["gated_output_projection"])
     )
     for name in decoder_layers:
         layer = cls(name)
@@ -405,9 +525,69 @@ def warm_inkling2_residual_kernels(model: nn.Module) -> None:
     logger.info(f"Compiled the attention-residual kernels of {len(layouts)} residual layout(s) (forward and backward)")
 
 
+def _output_dtype(linear: nn.Module, dtype: torch.dtype) -> torch.dtype:
+    """``linear``'s output dtype for ``dtype`` inputs: its weight's, or the input's over a quantized weight."""
+    return linear.weight.dtype if linear.weight.is_floating_point() else dtype
+
+
+def _layer_kernel_warmups(module: nn.Module, dtype: torch.dtype) -> dict[tuple, functools.partial]:
+    """The layer-kernel warm-up ``module`` needs for ``dtype`` inputs, keyed by what its kernels compile on."""
+    if isinstance(module, _SHORT_CONVOLUTION_CLASSES):
+        taps = module.conv1d.weight.squeeze(1)
+        key = ("static convolution", taps.device, dtype, taps.dtype, taps.shape[1])
+        return {key: functools.partial(warm_short_convolution_kernels, dtype, taps, None, 1)}
+    if isinstance(module, _DYNAMIC_SHORT_CONVOLUTION_CLASSES):
+        taps, dynamic_dtype = module.static_weight, _output_dtype(module.weight_proj, dtype)
+        key = ("dynamic convolution", taps.device, dtype, taps.dtype, dynamic_dtype, *taps.shape, module.num_heads)
+        return {key: functools.partial(warm_short_convolution_kernels, dtype, taps, dynamic_dtype, module.num_heads)}
+    if isinstance(module, _SCALED_L2_CLIP_CLASSES):
+        log_scaled = isinstance(module, _LOG_SCALED_L2_CLIP_CLASSES)
+        scale = module.scale.detach()
+        key = ("l2 clip", scale.device, dtype, scale.dtype, scale.shape[-1], log_scaled)
+        return {key: functools.partial(warm_l2_clip_kernels, scale.device, dtype, *scale.shape, scale, log_scaled)}
+    if isinstance(module, _KEY_VALUE_PROJECTION_CLASSES) and isinstance(module.norm, _L2_CLIP_CLASSES):
+        device = module.linear.weight.device
+        key = ("l2 clip", device, dtype, None, module.head_dim, False)
+        return {key: functools.partial(warm_l2_clip_kernels, device, dtype, 1, module.head_dim, None, False)}
+    if isinstance(module, _GATED_OUTPUT_PROJECTION_CLASSES):
+        device, logit_dtype = module.gate_proj.weight.device, _output_dtype(module.gate_proj, dtype)
+        key = ("output gate", device, dtype, logit_dtype)
+        return {key: functools.partial(warm_sigmoid_gate_kernels, device, dtype, logit_dtype)}
+    if isinstance(module, inkling2_loop_modeling.Inkling2LoopMessageGate):
+        device = module.down_proj.weight.device
+        dtypes = (
+            module.down_proj.weight.dtype,
+            _output_dtype(module.forget_gate_proj, dtype),
+            _output_dtype(module.message_gate_proj, dtype),
+        )
+        width = module.forget_gate_proj.out_features
+        key = ("message gate", device, width, *dtypes)
+        return {key: functools.partial(warm_message_gate_kernels, device, width, torch.float32, dtypes[0], dtypes[1:])}
+    return {}
+
+
+def warm_inkling2_layer_kernels(model: nn.Module) -> None:
+    """Compile the short-convolution, L2-clip, output-gate and message-gate kernels each CUDA module of ``model``
+    launches, for inputs in the input embedding's dtype, so no step compiles one. Rank-local; a no-op with the knob
+    off."""
+    if not uses_inkling2_kernels() or not torch.cuda.is_available():
+        return
+    embeddings = model.get_input_embeddings() if hasattr(model, "get_input_embeddings") else None
+    dtype = embeddings.weight.dtype if embeddings is not None else torch.bfloat16
+    warmups = {}
+    for module in model.modules():
+        warmups.update(_layer_kernel_warmups(module, dtype))
+    warmups = {key: warm for key, warm in warmups.items() if key[1].type == "cuda"}
+    for warm in warmups.values():
+        warm()
+    if warmups:
+        logger.info(f"Compiled the layer kernels of {len(warmups)} Inkling 2 layout(s) (forward and backward)")
+
+
 def apply_inkling2_patches() -> None:
-    """Inkling 2's and Inkling-2-Mini's modules, each patched once, and the residual kernels' warm-up registered."""
+    """Inkling 2's and Inkling-2-Mini's modules, each patched once, and the kernels' warm-ups registered."""
     register_kernel_warmup(warm_inkling2_residual_kernels)
+    register_kernel_warmup(warm_inkling2_layer_kernels)
     _patch_module(inkling2_modeling, "Inkling2", ("SlidingDecoderLayer", "FullDecoderLayer"))
     message_residual = inkling2_loop_modeling.Inkling2LoopMessageAttentionResidual
     message_gate = inkling2_loop_modeling.Inkling2LoopMessageGate
