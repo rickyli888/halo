@@ -19,7 +19,7 @@ print({_MARKER!r} + "|".join({{check}}()))
 _HEADS, _KV_HEADS, _HEAD_DIM = 4, 2, 32
 # 40 tokens over 16-token tiles leave a tail tile; an extent of 12 leaves key tiles past every query's reach.
 _LENGTH, _EXTENT = 40, 12
-_SMALL_TILES = flash.LaunchConfig(forward_m=16, forward_n=16, backward_m=16, backward_n=16, warps=4, stages=1)
+_SMALL_TILES = flash.LaunchConfig(16, 16, 16, 16, 16, 16, warps=4, stages=1)
 _TOLERANCE = 2e-2
 # Per case: each row's document lengths, the sliding window, and whether the second row is left-padded.
 _CASES = {
@@ -30,7 +30,7 @@ _CASES = {
 
 
 def _use_small_tiles() -> None:
-    flash.launch_config = lambda device: _SMALL_TILES
+    flash.launch_config = lambda device, banded: _SMALL_TILES
 
 
 def _first_keys(packings: list[list[int]], window: int | None) -> torch.Tensor:
@@ -94,7 +94,7 @@ def numerics_findings() -> list[str]:
         expected_grads = [leaf.grad.double() for leaf in leaves]
         for leaf in leaves:
             leaf.grad = None
-        out = flash.relative_flash_attention(*_views(leaves), bounds, scale)
+        out = flash.relative_flash_attention(*_views(leaves), bounds, scale, banded=window is not None)
         out.backward(grad)
         names = ("out", "dq", "dk", "dv", "d_bias", "d_sinks")
         actuals = (out, *(leaf.grad for leaf in leaves))
@@ -156,3 +156,7 @@ def launch_key_findings() -> list[str]:
 @pytest.mark.parametrize("check", ("numerics_findings", "launch_key_findings"))
 def test_interpreted_attention(check):
     assert probe_findings(_PROBE.format(check=check), _MARKER) == []
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

@@ -3,10 +3,13 @@
 batch whose rows outrun the sliding window and the relative extent and one of which is left-padded, at 48 and at 300
 tokens; a packed row of three documents scores each document as that document alone, in its logits and its gradients;
 the tiny Inkling-2-Mini, whose looped layers run three times, does both at 48 tokens;
-one Inkling-2-Small attention call at 8,192 tokens runs forward and backward faster and in less memory than eager; and
-at 2,048 tokens its bf16 gradients are no further from the fp64 eager attention's than the bf16 eager attention's."""
+one Inkling-2-Small attention call at 8,192 tokens runs forward and backward faster and in less memory than eager on
+FlexAttention and faster still on the relative flash kernel; and at 2,048 tokens both kernels' bf16 output and gradients
+are no further from the fp64 eager attention's than the bf16 eager attention's."""
 
+import os
 import time
+from unittest import mock
 
 import torch
 import transformers.models.inkling2.modeling_inkling2 as inkling2_modeling
@@ -121,11 +124,17 @@ def _eager_attention(query, key, value, relative, sinks) -> torch.Tensor:
     return out
 
 
-def _flex_attention(query, key, value, relative, sinks) -> torch.Tensor:
-    out, _ = inkling2_relative_flex_attention(
-        _Layer(), query, key, value, None, scaling=query.shape[-1] ** -0.5, position_bias=relative, sinks=sinks
-    )
-    return out
+def _toolkit_attention(flash: bool):
+    """``inkling2_relative_flex`` on FlexAttention or, in 16 bits, the relative flash kernel."""
+
+    def attention(query, key, value, relative, sinks) -> torch.Tensor:
+        with mock.patch.dict(os.environ, {"HALO_INKLING2_RELATIVE_FLASH": str(int(flash))}):
+            out, _ = inkling2_relative_flex_attention(
+                _Layer(), query, key, value, None, scaling=query.shape[-1] ** -0.5, position_bias=relative, sinks=sinks
+            )
+        return out
+
+    return attention
 
 
 def _time_and_peak(fn) -> tuple[float, float]:
@@ -169,27 +178,30 @@ def check_speed_and_memory() -> None:
         )
         out.float().square().mean().backward()
 
-    def flex():
-        out, _ = inkling2_relative_flex_attention(
-            layer, q, k, v, None, scaling=head_dim**-0.5, position_bias=rel, sinks=sinks
-        )
-        out.float().square().mean().backward()
+    def toolkit(flash: bool):
+        def step():
+            _toolkit_attention(flash)(q, k, v, rel, sinks).float().square().mean().backward()
+
+        return step
 
     times = {}
-    for name, fn in (("eager", eager), ("flex", flex)):
+    for name, fn in (("eager", eager), ("flex", toolkit(False)), ("flash", toolkit(True))):
         times[name] = _time_and_peak(fn)
         q.grad = k.grad = v.grad = rel.grad = sinks.grad = None
     log(
-        f"  8,192 tokens fwd+bwd: eager {times['eager'][0]:.1f} ms / {times['eager'][1]:.1f} GiB peak, "
-        f"flex {times['flex'][0]:.1f} ms / {times['flex'][1]:.1f} GiB peak"
+        "  8,192 tokens fwd+bwd: "
+        + ", ".join(f"{name} {ms:.1f} ms / {peak:.1f} GiB peak" for name, (ms, peak) in times.items())
     )
     assert times["flex"][0] < times["eager"][0], "flex is slower than eager"
     assert times["flex"][1] < times["eager"][1], "flex peaks above eager"
+    assert times["flash"][0] < times["flex"][0], "the relative flash kernel is slower than flex"
+    assert times["flash"][1] < times["eager"][1], "the relative flash kernel peaks above eager"
 
 
 def check_bf16_against_fp64() -> None:
     """One full-attention call at Inkling-2-Small's head shape (48 query and 8 KV heads of 128, relative extent 1024),
-    2,048 tokens. The bf16 kernel call takes ``_KERNEL_OPTIONS``, which the fp32 tiny model does not reach."""
+    2,048 tokens. The bf16 flex call takes ``_KERNEL_OPTIONS`` and the bf16 flash call the relative flash kernel,
+    neither of which the fp32 tiny model reaches."""
     heads, kv_heads, head_dim, extent, length = 48, 8, 128, 1024, 2048
     generator = torch.Generator(device=DEV).manual_seed(4)
     shapes = {
@@ -212,21 +224,27 @@ def check_bf16_against_fp64() -> None:
 
     reference = output_and_gradients(_eager_attention, torch.float64)
     errors = {}
-    for label, attention in (("eager", _eager_attention), ("flex", _flex_attention)):
+    kernels = (("eager", _eager_attention), ("flex", _toolkit_attention(False)), ("flash", _toolkit_attention(True)))
+    for label, attention in kernels:
         got = output_and_gradients(attention, torch.bfloat16)
         errors[label] = {
             name: ((got[name] - reference[name]).norm() / reference[name].norm()).item() for name in reference
         }
         del got
     for name in reference:
-        log(f"  bf16 vs fp64, {name}: eager {errors['eager'][name]:.2e}, flex {errors['flex'][name]:.2e}")
+        log(f"  bf16 vs fp64, {name}: " + ", ".join(f"{label} {errors[label][name]:.2e}" for label, _ in kernels))
     assert all(torch.isfinite(tensor).all() for tensor in reference.values()), "premise: a finite reference"
     gradients = [name for name in reference if name != "output"]
-    flex_error, eager_error = (sum(errors[label][name] for name in gradients) for label in ("flex", "eager"))
-    assert flex_error <= eager_error, (
-        f"flex gradients are further from fp64 than eager's: summed relative error {flex_error:.2e} against "
-        f"{eager_error:.2e}"
-    )
+    eager_error = sum(errors["eager"][name] for name in gradients)
+    for label in ("flex", "flash"):
+        error = sum(errors[label][name] for name in gradients)
+        assert error <= eager_error, (
+            f"{label} gradients are further from fp64 than eager's: summed relative error {error:.2e} against "
+            f"{eager_error:.2e}"
+        )
+        assert errors[label]["output"] <= errors["eager"]["output"], (
+            f"{label} output is further from fp64 than eager's"
+        )
 
 
 @gpu_test_main(exact_world_size=1, prefix="inkling2_relative_flex", partial_state=False)

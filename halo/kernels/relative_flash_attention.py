@@ -18,38 +18,45 @@ SUPPORTED_DTYPES = (torch.bfloat16, torch.float16)
 SUPPORTED_HEAD_DIMS = (32, 64, 128)
 _LOG2E = tl.constexpr(math.log2(math.e))
 _NO_SCORE = tl.constexpr(-1.0e30)
-# Lengths and batch strides change per micro-batch; specialized, a length's divisibility class would compile a binary
-# mid-run.
-_INPUT_RUNTIME_ARGUMENTS = ["seq", "stride_qb", "stride_kb", "stride_vb", "stride_bb", "stride_ob"]
+# Lengths change per micro-batch, and with them the batch strides; specialized, a length's divisibility class would
+# compile a binary mid-run. A batch stride of the head-width tensors is a multiple of the width, so it stays specialized
+# and keeps their tiles' alignment known.
+_INPUT_RUNTIME_ARGUMENTS = ["seq", "stride_bb"]
 _ROW_BLOCK = 64
 
 
 class LaunchConfig(NamedTuple):
-    """Query and key tile sizes of each kernel; the key-major backward walks ``backward_m`` queries per step over a
-    ``backward_n`` key tile."""
+    """Each kernel's query tile (``_m``) and key tile (``_n``): the key-major backward walks query tiles over one key
+    tile, the forward and the query-major backward key tiles over one query tile."""
 
     forward_m: int
     forward_n: int
-    backward_m: int
-    backward_n: int
+    key_values_m: int
+    key_values_n: int
+    query_m: int
+    query_n: int
     warps: int
     stages: int
 
 
-# Per SM major; any other takes ``DEFAULT_LAUNCH_CONFIG``.
-LAUNCH_CONFIGS = {10: LaunchConfig(forward_m=128, forward_n=64, backward_m=64, backward_n=128, warps=8, stages=2)}
-DEFAULT_LAUNCH_CONFIG = LaunchConfig(forward_m=64, forward_n=64, backward_m=64, backward_n=64, warps=4, stages=2)
+# Per SM major the kernel is tuned for, and whether the call is banded (a sliding window, whose backward sees few
+# tiles per tile); a GPU of another major runs FlexAttention.
+LAUNCH_CONFIGS = {
+    (10, False): LaunchConfig(128, 128, 64, 128, 128, 64, warps=8, stages=2),
+    (10, True): LaunchConfig(128, 128, 32, 128, 64, 64, warps=8, stages=2),
+}
 
 
-def launch_config(device: torch.device) -> LaunchConfig:
-    return LAUNCH_CONFIGS.get(torch.cuda.get_device_capability(device)[0], DEFAULT_LAUNCH_CONFIG)
+def launch_config(device: torch.device, banded: bool) -> LaunchConfig:
+    return LAUNCH_CONFIGS[torch.cuda.get_device_capability(device)[0], banded]
 
 
 def supports_relative_flash_attention(query: torch.Tensor, key: torch.Tensor, value: torch.Tensor) -> bool:
-    """CUDA self-attention in 16 bits at a head width the tiles take, query heads in whole groups over the K/V
-    heads."""
+    """Self-attention on a GPU the tiles are tuned for, in 16 bits at a head width they take, query heads in whole
+    groups over the K/V heads."""
     return (
         query.is_cuda
+        and (torch.cuda.get_device_capability(query.device)[0], False) in LAUNCH_CONFIGS
         and query.dtype in SUPPORTED_DTYPES
         and key.dtype == value.dtype == query.dtype
         and query.shape[-1] in SUPPORTED_HEAD_DIMS
@@ -86,6 +93,23 @@ def _key_tile_ok(VALID, batch, seq, keys):
 
 
 @triton.jit
+def _key_value_tiles(k, v, VALID, batch, seq, keys, stride_ks, stride_vs, dims, MASKED: tl.constexpr):
+    """A key tile's keys, values and valid keys; an unmasked tile lies wholly before ``seq`` and loads unpredicated."""
+    offsets = keys.to(tl.int64)
+    key_rows = k + offsets[:, None] * stride_ks + dims[None, :]
+    value_rows = v + offsets[:, None] * stride_vs + dims[None, :]
+    if MASKED:
+        key_ok = _key_tile_ok(VALID, batch, seq, keys)
+        key = tl.load(key_rows, mask=key_ok[:, None], other=0.0)
+        value = tl.load(value_rows, mask=key_ok[:, None], other=0.0)
+    else:
+        key_ok = keys < seq
+        key = tl.load(key_rows)
+        value = tl.load(value_rows)
+    return key, value, key_ok
+
+
+@triton.jit
 def _clamp(value, lo, hi):
     return tl.minimum(tl.maximum(value, lo), hi)
 
@@ -111,14 +135,11 @@ def _forward_step(
     stride_ks, stride_vs, dims, BLOCK_N: tl.constexpr, MASKED: tl.constexpr, NEAR: tl.constexpr,
 ):  # fmt: skip
     keys = key_start + tl.arange(0, BLOCK_N)
-    key_ok = _key_tile_ok(VALID, batch, seq, keys) if MASKED else keys < seq
-    offsets = keys.to(tl.int64)
-    key = tl.load(k + offsets[:, None] * stride_ks + dims[None, :], mask=key_ok[:, None], other=0.0)
+    key, value, key_ok = _key_value_tiles(k, v, VALID, batch, seq, keys, stride_ks, stride_vs, dims, MASKED)
     scores = _log2_scores(query, key, rows, keys, starts, key_ok, bias_rows, scale_log2, extent, MASKED, NEAR)
     new_max = tl.maximum(row_max, tl.max(scores, axis=1))
     probs = tl.exp2(scores - new_max[:, None])
     rescale = tl.exp2(row_max - new_max)
-    value = tl.load(v + offsets[:, None] * stride_vs + dims[None, :], mask=key_ok[:, None], other=0.0)
     acc = tl.dot(probs.to(value.dtype), value, acc * rescale[:, None])
     return acc, new_max, row_sum * rescale + tl.sum(probs, axis=1)
 
@@ -187,7 +208,7 @@ def _forward_kernel(
     tl.store(out, (acc * (keep / total)[:, None]).to(OUT.dtype.element_ty), mask=row_ok[:, None])
 
 
-@triton.jit(do_not_specialize=["seq", "stride_ob", "stride_sb", "stride_gsb"])
+@triton.jit(do_not_specialize=["seq", "stride_sb", "stride_gsb"])
 def _delta_kernel(
     OUT, GRAD_OUT, LSE, SINKS, DELTA, GRAD_SINKS, seq, heads, stride_ob, stride_oh, stride_os, stride_sb, stride_sh,
     stride_ss, stride_gsb, stride_gsh, stride_gss, HEAD_DIM: tl.constexpr, BLOCK: tl.constexpr,
@@ -217,16 +238,24 @@ def _key_values_step(
     stride_oh, stride_os, dims, BLOCK_M: tl.constexpr, MASKED: tl.constexpr, NEAR: tl.constexpr,
 ):  # fmt: skip
     rows = query_start + tl.arange(0, BLOCK_M)
-    row_ok = rows < seq
     offsets = rows.to(tl.int64)
-    query = tl.load(Q + batch * stride_qb + head * stride_qh + offsets[:, None] * stride_qs + dims[None, :],
-                    mask=row_ok[:, None], other=0.0)  # fmt: skip
-    grad_out = tl.load(GRAD_OUT + batch * stride_ob + head * stride_oh + offsets[:, None] * stride_os + dims[None, :],
-                       mask=row_ok[:, None], other=0.0)  # fmt: skip
+    query_rows = Q + batch * stride_qb + head * stride_qh + offsets[:, None] * stride_qs + dims[None, :]
+    grad_out_rows = GRAD_OUT + batch * stride_ob + head * stride_oh + offsets[:, None] * stride_os + dims[None, :]
     stats = (batch * heads + head) * seq + offsets
-    lse = tl.load(LSE + stats, mask=row_ok, other=0.0)
-    delta = tl.load(DELTA + stats, mask=row_ok, other=0.0)
-    starts = tl.load(FIRST + batch * seq + offsets, mask=row_ok, other=seq) if MASKED else rows
+    if MASKED:
+        row_ok = rows < seq
+        query = tl.load(query_rows, mask=row_ok[:, None], other=0.0)
+        grad_out = tl.load(grad_out_rows, mask=row_ok[:, None], other=0.0)
+        lse = tl.load(LSE + stats, mask=row_ok, other=0.0)
+        delta = tl.load(DELTA + stats, mask=row_ok, other=0.0)
+        starts = tl.load(FIRST + batch * seq + offsets, mask=row_ok, other=seq)
+    else:
+        # An unmasked query tile lies wholly before ``seq``.
+        query = tl.load(query_rows)
+        grad_out = tl.load(grad_out_rows)
+        lse = tl.load(LSE + stats)
+        delta = tl.load(DELTA + stats)
+        starts = rows
     bias_rows = BIAS + batch * stride_bb + head * stride_bh + offsets * stride_bs
     scores = _log2_scores(query, key, rows, keys, starts, key_ok, bias_rows, scale_log2, extent, MASKED, NEAR)
     probs = tl.exp2(scores - lse[:, None])
@@ -237,7 +266,7 @@ def _key_values_step(
     return grad_key, grad_value
 
 
-@triton.jit(do_not_specialize=[*_INPUT_RUNTIME_ARGUMENTS, "stride_dkb", "stride_dvb"])
+@triton.jit(do_not_specialize=_INPUT_RUNTIME_ARGUMENTS)
 def _key_values_kernel(
     Q, K, V, BIAS, FIRST, LAST, VALID, PADDED, GRAD_OUT, LSE, DELTA, GRAD_K, GRAD_V, seq, heads, group, scale,
     scale_log2, extent, stride_qb, stride_qh, stride_qs, stride_kb, stride_kh, stride_ks, stride_vb, stride_vh,
@@ -309,10 +338,7 @@ def _query_step(
     NEAR: tl.constexpr,
 ):  # fmt: skip
     keys = key_start + tl.arange(0, BLOCK_N)
-    key_ok = _key_tile_ok(VALID, batch, seq, keys) if MASKED else keys < seq
-    offsets = keys.to(tl.int64)
-    key = tl.load(k + offsets[:, None] * stride_ks + dims[None, :], mask=key_ok[:, None], other=0.0)
-    value = tl.load(v + offsets[:, None] * stride_vs + dims[None, :], mask=key_ok[:, None], other=0.0)
+    key, value, key_ok = _key_value_tiles(k, v, VALID, batch, seq, keys, stride_ks, stride_vs, dims, MASKED)
     scores = _log2_scores(query, key, rows, keys, starts, key_ok, bias_rows, scale_log2, extent, MASKED, NEAR)
     probs = tl.exp2(scores - lse[:, None])
     grad_scores = probs * (tl.dot(grad_out, tl.trans(value)) - delta[:, None])
@@ -326,7 +352,7 @@ def _query_step(
     return tl.dot(grad_scores.to(key.dtype), key, grad_query)
 
 
-@triton.jit(do_not_specialize=[*_INPUT_RUNTIME_ARGUMENTS, "stride_dqb", "stride_gbb"])
+@triton.jit(do_not_specialize=[*_INPUT_RUNTIME_ARGUMENTS, "stride_gbb"])
 def _query_kernel(
     Q, K, V, BIAS, FIRST, VALID, PADDED, GRAD_OUT, LSE, DELTA, GRAD_Q, GRAD_BIAS, seq, heads, group, scale,
     scale_log2, extent, stride_qb, stride_qh, stride_qs, stride_kb, stride_kh, stride_ks, stride_vb, stride_vh,
@@ -417,9 +443,11 @@ def build_row_bounds(first_keys: torch.Tensor, key_valid: torch.Tensor) -> RowBo
 
 class _RelativeFlashAttention(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, query, key, value, position_bias, sinks, first_keys, last_queries, key_valid, padded_rows, scale):
+    def forward(
+        ctx, query, key, value, position_bias, sinks, first_keys, last_queries, key_valid, padded_rows, scale, banded
+    ):
         batch, heads, seq, head_dim = query.shape
-        config = launch_config(query.device)
+        config = launch_config(query.device, banded)
         out = _token_major(query, *query.shape)
         lse = torch.empty(batch, heads, seq, dtype=torch.float32, device=query.device)
         grid = (triton.cdiv(seq, config.forward_m), batch * heads)
@@ -433,7 +461,7 @@ class _RelativeFlashAttention(torch.autograd.Function):
         ctx.save_for_backward(
             query, key, value, position_bias, sinks, first_keys, last_queries, key_valid, padded_rows, out, lse
         )
-        ctx.scale = scale
+        ctx.scale, ctx.banded = scale, banded
         return out
 
     @staticmethod
@@ -443,7 +471,7 @@ class _RelativeFlashAttention(torch.autograd.Function):
          lse) = ctx.saved_tensors  # fmt: skip
         batch, heads, seq, head_dim = query.shape
         kv_heads = key.shape[1]
-        config = launch_config(query.device)
+        config = launch_config(query.device, ctx.banded)
         if grad_out.stride() != out.stride():
             grad_out = torch.empty_like(out).copy_(grad_out)
         delta = torch.empty_like(lse)
@@ -461,19 +489,19 @@ class _RelativeFlashAttention(torch.autograd.Function):
             seq, heads, heads // kv_heads, ctx.scale, ctx.scale * math.log2(math.e), position_bias.shape[-1],
             *_strides(query), *_strides(key), *_strides(value), *_strides(position_bias), *_strides(out),
         )  # fmt: skip
-        _key_values_kernel[(triton.cdiv(seq, config.backward_n), batch * kv_heads)](
+        _key_values_kernel[(triton.cdiv(seq, config.key_values_n), batch * kv_heads)](
             query, key, value, position_bias, first_keys, last_queries, key_valid, padded_rows, grad_out, lse, delta,
             grad_key, grad_value, *inputs, *_strides(grad_key), *_strides(grad_value),
-            HEAD_DIM=head_dim, BLOCK_M=config.backward_m, BLOCK_N=config.backward_n,
+            HEAD_DIM=head_dim, BLOCK_M=config.key_values_m, BLOCK_N=config.key_values_n,
             num_warps=config.warps, num_stages=config.stages,
         )  # fmt: skip
-        _query_kernel[(triton.cdiv(seq, config.forward_m), batch * heads)](
+        _query_kernel[(triton.cdiv(seq, config.query_m), batch * heads)](
             query, key, value, position_bias, first_keys, key_valid, padded_rows, grad_out, lse, delta, grad_query,
             grad_bias, *inputs, *_strides(grad_query), *_strides(grad_bias),
-            HEAD_DIM=head_dim, BLOCK_M=config.forward_m, BLOCK_N=config.forward_n,
+            HEAD_DIM=head_dim, BLOCK_M=config.query_m, BLOCK_N=config.query_n,
             num_warps=config.warps, num_stages=config.stages,
         )  # fmt: skip
-        return grad_query, grad_key, grad_value, grad_bias, grad_sinks, None, None, None, None, None
+        return grad_query, grad_key, grad_value, grad_bias, grad_sinks, None, None, None, None, None, None
 
 
 def relative_flash_attention(
@@ -484,8 +512,11 @@ def relative_flash_attention(
     sinks: torch.Tensor,
     bounds: RowBounds,
     scale: float,
+    banded: bool,
 ) -> torch.Tensor:
     """``query`` ``[B, H, S, D]``, ``key``/``value`` ``[B, H_kv, S, D]``, ``position_bias`` ``[B, H, S, extent]`` with
-    unit stride on the extent, ``sinks`` ``[B, H, S]``; returns ``[B, S, H, D]``. Each gradient comes back in its
-    input's layout."""
-    return _RelativeFlashAttention.apply(query, key, value, position_bias, sinks, *bounds, scale).transpose(1, 2)
+    unit stride on the extent, ``sinks`` ``[B, H, S]``; returns ``[B, S, H, D]``. ``banded`` (a sliding window) picks
+    the tiles. Each gradient comes back in its input's layout."""
+    return _RelativeFlashAttention.apply(query, key, value, position_bias, sinks, *bounds, scale, banded).transpose(
+        1, 2
+    )

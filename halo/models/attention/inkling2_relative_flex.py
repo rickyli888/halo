@@ -231,7 +231,10 @@ def inkling2_relative_flex_attention(
         raise ValueError(f"{INKLING2_RELATIVE_FLEX} takes a 2D padding mask, got shape {tuple(attention_mask.shape)}.")
     if uses_relative_flash(query, key, value):
         bounds = _row_bounds(position_ids, attention_mask, sliding_window, batch, length)
-        return relative_flash_attention(query, key, value, position_bias, sinks.squeeze(-1), bounds, scaling), None
+        out = relative_flash_attention(
+            query, key, value, position_bias, sinks.squeeze(-1), bounds, scaling, banded=sliding_window is not None
+        )
+        return out, None
     block_masks = _row_block_masks(position_ids, attention_mask, sliding_window, batch, length)
     padding = max(_MIN_ROW_LENGTH - length, 0)
     if padding:
@@ -278,8 +281,8 @@ def register_inkling2_relative_flex() -> str:
         ALL_ATTENTION_FUNCTIONS.register(INKLING2_RELATIVE_FLEX, inkling2_relative_flex_attention)
         ALL_MASK_ATTENTION_FUNCTIONS.register(INKLING2_RELATIVE_FLEX, inkling2_relative_flex_mask)
         logger.info(
-            f"Registered attention '{INKLING2_RELATIVE_FLEX}': Inkling 2's relative logits and sinks on compiled "
-            "block-sparse FlexAttention."
+            f"Registered attention '{INKLING2_RELATIVE_FLEX}': Inkling 2's relative logits and sinks on the relative "
+            "flash kernel, or on compiled block-sparse FlexAttention where it does not apply."
         )
     return INKLING2_RELATIVE_FLEX
 
