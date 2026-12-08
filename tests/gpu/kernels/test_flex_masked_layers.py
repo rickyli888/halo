@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """The flex-sliding attention on every masked causal layer: Step-3.7's full layers on FlexAttention, and Gemma 4's
-head_dim-512 global layers past the matmul budget on the per-document kernel. Outputs stay within SDPA's error against
-fp64, documents stay bitwise isolated, and nothing compiles after the warm-up.
+head_dim-512 global layers past the matmul budget on the per-document kernel (fp32, or ``HALO_WIDE_HEAD_FLASH=0``).
+Outputs stay within SDPA's error against fp64, documents stay bitwise isolated, and nothing compiles after the warm-up.
 """
 
 from unittest.mock import patch
@@ -282,6 +282,7 @@ def test_a_warmed_gemma4_past_the_budget_runs_without_compiling():
     calls = []
     with (
         patch.object(torch._dynamo.config, "error_on_recompile", True),
+        patch.dict("os.environ", {"HALO_WIDE_HEAD_FLASH": "0"}),
         patch.object(sdpa_flex_sliding, "MATMUL_GLOBAL_BUDGET_BYTES", 0),
         patch.object(
             sdpa_flex_sliding._VarlenCausalAttention,
@@ -350,6 +351,7 @@ def test_gemma4_global_shapes_match_fp64_no_worse_than_sdpa():
 
     calls = []
     with (
+        patch.dict("os.environ", {"HALO_WIDE_HEAD_FLASH": "0"}),
         patch.object(sdpa_flex_sliding, "MATMUL_GLOBAL_BUDGET_BYTES", 0),
         patch.object(
             sdpa_flex_sliding._VarlenCausalAttention,

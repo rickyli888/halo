@@ -224,8 +224,8 @@ def test_global_layers_leave_matmul_past_the_budget():
 
 def test_global_logits_stay_fp32_at_gemma4_scale():
     """Gemma 4's global logits reach the tens (``scaling`` 1.0 over 512-wide RMS-normed heads), where bf16 rounding
-    moves an attention weight by percents. The matmul path must be as close to fp64 as mem-efficient SDPA, which keeps
-    fp32 logits."""
+    moves an attention weight by percents. The matmul path, which ``HALO_WIDE_HEAD_FLASH=0`` leaves these heads on,
+    must be as close to fp64 as mem-efficient SDPA, which keeps fp32 logits."""
     seq, heads, kv_heads, dim = 1024, 16, 2, 512
     group = heads // kv_heads
     generator = torch.Generator(device="cuda").manual_seed(0)
@@ -252,7 +252,10 @@ def test_global_logits_stay_fp32_at_gemma4_scale():
 
     calls = []
     matmul_path = _counting(sdpa_flex_sliding._matmul_global_attention, calls)
-    with patch.object(sdpa_flex_sliding, "_matmul_global_attention", matmul_path):
+    with (
+        patch.object(sdpa_flex_sliding, "_matmul_global_attention", matmul_path),
+        patch.dict("os.environ", {"HALO_WIDE_HEAD_FLASH": "0"}),
+    ):
         matmul = errors(
             sdpa_flex_sliding.flex_sliding_attention(
                 causal_attention(heads, kv_heads, dim), q, k, v, None, scaling=1.0
@@ -342,7 +345,10 @@ def test_global_score_gemm_follows_autocast():
         seen.append({t.dtype for t in inputs})
         return real(*inputs)
 
-    with patch.object(sdpa_flex_sliding._Fp32ScoreMatmul, "apply", spy):
+    with (
+        patch.object(sdpa_flex_sliding._Fp32ScoreMatmul, "apply", spy),
+        patch.dict("os.environ", {"HALO_WIDE_HEAD_FLASH": "0"}),
+    ):
         with torch.autocast("cuda", dtype=torch.bfloat16):
             sdpa_flex_sliding.flex_sliding_attention(causal_attention(4, 2, 512), q, k, k, None, scaling=1.0)
         sdpa_flex_sliding.flex_sliding_attention(causal_attention(4, 2, 512), q, k, k, None, scaling=1.0)
