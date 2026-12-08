@@ -1,0 +1,52 @@
+# Inkling-2-Mini: LoRA SFT on one GPU for following 4-8 verifiable constraints over a real document (summarize,
+# explain, extract, email, FAQ or brief a scraped page). The model, LoRA and memory settings are
+# inkling2-mini-1gpu-lora.yaml's; only the data changes.
+# Rows come from scripts/constraint_following/cli.py: `build --split train` writes the tasks, `generate` the teacher
+# answers, and `sft` keeps the first answer per task that meets every constraint. Each row is the prompt and that
+# answer in `prompt`, with `reasoning_effort: none`, so the template renders thinking off as the answers carry none.
+# The prompts run to about 4.4k tokens with the trimmed page; an answer of 1-2k tokens fits the 8,192-token rows.
+# `dataset` points at the in-repo placeholder rows until the teacher answers exist.
+# Launch:
+#   CUDA_VISIBLE_DEVICES=0 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python scripts/training/sft.py <this config>
+# agent-docs/models/inkling2.md#inkling-2-mini
+
+# --- Model ---
+model_name_or_path: thinkingmachines/Inkling-2-Mini
+pad_token: "<|endoftext|>"  # the release's tokenizer names no pad (nor eos) token, and packed rows still pad the tail
+moe_balancing: none  # the experts are frozen, so there is no routing to balance
+
+# --- LoRA (the default r=16, alpha 32, on the text tower's attention, the vision tower's also names q/k/v_proj) ---
+use_peft: true
+lora_dropout: 0.0
+lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
+
+# --- Dataset ---
+dataset:
+- scripts/constraint_following/sample/sft.jsonl
+conversation_field: prompt
+reasoning_effort_field: reasoning_effort
+assistant_message_template: "<|message_model|>"  # the release's chat template opens each assistant turn with it
+test_size: 0.02
+dataset_num_proc: 16
+
+# --- Sequence (packed rows, each document kept apart by inkling2_relative_flex and the convolution patches) ---
+packing: true
+max_length: 8192
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+
+# --- Optimizer & LR ---
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 8
+num_train_epochs: 2.0
+
+# --- Checkpointing & eval ---
+output_dir: checkpoints/inkling2-mini-constraints-lora
+save_total_limit: 2
+eval_strategy: steps
+eval_steps: 50
+logging_steps: 1
