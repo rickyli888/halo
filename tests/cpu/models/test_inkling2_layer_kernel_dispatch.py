@@ -95,6 +95,13 @@ def test_a_document_index_runs_upstreams_convolutions(kernel_calls):
     assert kernel_calls == []
 
 
+def test_a_one_dimensional_position_row_runs_upstreams_log_scaled_clip(kernel_calls):
+    """Upstream broadcasts ``[T]`` positions over every row; the kernel reads a ``[B or 1, T]`` row."""
+    _frozen(_clips()["log scaled"])(_states(2, 5, HEADS, WIDTH), torch.arange(5))
+    assert [name for name, _ in kernel_calls] == ["l2_clip"]
+    assert kernel_calls[0][1] == (3.0,)
+
+
 @pytest.mark.parametrize("off", ["knob", "trained"])
 def test_the_knob_off_or_a_trained_parameter_runs_upstream(kernel_calls, monkeypatch, off):
     if off == "knob":
@@ -130,6 +137,16 @@ def test_the_warm_up_covers_every_layer_kernel_layout():
         ("output gate", None),
         ("static convolution", None),
     ]
+
+
+def test_the_warm_up_takes_the_input_dtype_past_a_quantized_projection():
+    """A quantized gate projection (``uint8`` storage, as bitsandbytes keeps it) outputs the input's dtype."""
+    projection = loop.Inkling2LoopGatedOutputProjection(SimpleNamespace(hidden_size=CHANNELS), HEADS, WIDTH)
+    projection.gate_proj.weight = torch.nn.Parameter(
+        torch.zeros(HEADS * WIDTH, CHANNELS, dtype=torch.uint8), requires_grad=False
+    )
+    (key,) = _layer_kernel_warmups(projection, torch.bfloat16)
+    assert key[2:] == (torch.bfloat16, torch.bfloat16)
 
 
 def test_the_warm_up_skips_a_model_off_cuda(monkeypatch):

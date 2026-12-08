@@ -204,7 +204,7 @@ def _log_scaled_l2_clip_forward(upstream):
     token's position, in one launch."""
 
     def forward(self, hidden_states, position_ids):
-        if not _runs_kernel(hidden_states, self.scale) or position_ids.shape[-1] != hidden_states.shape[-3]:
+        if not _runs_kernel(hidden_states, self.scale) or position_ids.dim() != 2:
             return upstream(self, hidden_states, position_ids)
         log_scale = self.log_scale
         return l2_clip(
@@ -525,6 +525,11 @@ def warm_inkling2_residual_kernels(model: nn.Module) -> None:
     logger.info(f"Compiled the attention-residual kernels of {len(layouts)} residual layout(s) (forward and backward)")
 
 
+def _output_dtype(linear: nn.Module, dtype: torch.dtype) -> torch.dtype:
+    """``linear``'s output dtype for ``dtype`` inputs: its weight's, or the input's over a quantized weight."""
+    return linear.weight.dtype if linear.weight.is_floating_point() else dtype
+
+
 def _layer_kernel_warmups(module: nn.Module, dtype: torch.dtype) -> dict[tuple, functools.partial]:
     """The layer-kernel warm-up ``module`` needs for ``dtype`` inputs, keyed by what its kernels compile on."""
     if isinstance(module, _SHORT_CONVOLUTION_CLASSES):
@@ -532,7 +537,7 @@ def _layer_kernel_warmups(module: nn.Module, dtype: torch.dtype) -> dict[tuple, 
         key = ("static convolution", taps.device, dtype, taps.dtype, taps.shape[1])
         return {key: functools.partial(warm_short_convolution_kernels, dtype, taps, None, 1)}
     if isinstance(module, _DYNAMIC_SHORT_CONVOLUTION_CLASSES):
-        taps, dynamic_dtype = module.static_weight, module.weight_proj.weight.dtype
+        taps, dynamic_dtype = module.static_weight, _output_dtype(module.weight_proj, dtype)
         key = ("dynamic convolution", taps.device, dtype, taps.dtype, dynamic_dtype, *taps.shape, module.num_heads)
         return {key: functools.partial(warm_short_convolution_kernels, dtype, taps, dynamic_dtype, module.num_heads)}
     if isinstance(module, _SCALED_L2_CLIP_CLASSES):
@@ -545,15 +550,15 @@ def _layer_kernel_warmups(module: nn.Module, dtype: torch.dtype) -> dict[tuple, 
         key = ("l2 clip", device, dtype, None, module.head_dim, False)
         return {key: functools.partial(warm_l2_clip_kernels, device, dtype, 1, module.head_dim, None, False)}
     if isinstance(module, _GATED_OUTPUT_PROJECTION_CLASSES):
-        device, logit_dtype = module.gate_proj.weight.device, module.gate_proj.weight.dtype
+        device, logit_dtype = module.gate_proj.weight.device, _output_dtype(module.gate_proj, dtype)
         key = ("output gate", device, dtype, logit_dtype)
         return {key: functools.partial(warm_sigmoid_gate_kernels, device, dtype, logit_dtype)}
     if isinstance(module, inkling2_loop_modeling.Inkling2LoopMessageGate):
         device = module.down_proj.weight.device
         dtypes = (
             module.down_proj.weight.dtype,
-            module.forget_gate_proj.weight.dtype,
-            module.message_gate_proj.weight.dtype,
+            _output_dtype(module.forget_gate_proj, dtype),
+            _output_dtype(module.message_gate_proj, dtype),
         )
         width = module.forget_gate_proj.out_features
         key = ("message gate", device, width, *dtypes)
