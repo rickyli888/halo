@@ -17,9 +17,10 @@ from halo.model_loading.liger.applier import LigerApplier, build_liger_appliers
 from halo.model_loading.liger.cross_entropy import patch_loss_utils_cross_entropy
 from halo.model_loading.liger.family_specs import LIGER_FAMILY_SPECS
 from halo.model_loading.liger.upstream_outputs import ensure_folded_output_classes
+from halo.model_loading.model_preparation import resolve_auto_model_class
 from halo.models.attention.prefix_lm import has_prefix_lm_attention
 from halo.models.introspection.config_access import set_config_field_run_scoped, text_config
-from halo.models.introspection.model_classes import is_remote_code_class
+from halo.models.introspection.model_classes import is_remote_code_class, mapped_model_class
 from halo.models.moe.config_fields import has_routed_experts
 from halo.models.moe.family_specs import wraps_experts
 from halo.runtime.ranks import is_global_main_process
@@ -94,6 +95,16 @@ def _resolve_applier(model_type: str | None, fallback_type: str | None) -> tuple
             if candidate in registry:
                 return candidate, registry[candidate]
     return None, None
+
+
+def _fuses_wrapper_head(model_config) -> bool:
+    """Whether the toolkit applier resolved for ``model_config`` installs its fused forward on the class the loaders
+    build from it, so the fused loss reaches a multimodal wrapper's own head."""
+    _, applier = _resolve_applier(*_liger_model_types(model_config))
+    if not isinstance(applier, LigerApplier):
+        return False
+    model_class = mapped_model_class(model_config, resolve_auto_model_class(model_config))
+    return model_class is not None and model_class.__name__ in applier.spec.causal_lm
 
 
 def _toolkit_applier(model_type: str | None, applier) -> LigerApplier | None:
@@ -337,14 +348,17 @@ def _run_resolved_applier(
     user_overrides: dict,
     fallback_model_type: str | None = None,
     requested_kernels: frozenset[str] = frozenset(),
+    fused_wrapper_head: bool = False,
 ) -> dict | None:
     """Apply the resolved applier; returns the applied config, or ``None`` when none ran. A family no applier covers
-    warns, as ``use_liger_kernel`` defaults on, and raises when a specific kernel was requested."""
+    warns, as ``use_liger_kernel`` defaults on, and raises when a specific kernel was requested.
+    ``fused_wrapper_head`` states that the applier's fused forward also covers the wrapper class the run builds."""
     resolved_type, apply_fn = _resolve_applier(model_type, fallback_model_type)
-    # Resolved through a multimodal wrapper's text tower: the fused loss patches the tower's `*ForCausalLM`, which that
-    # model never instantiates, so it would report as applied while the logits plane materializes.
-    wrapper_head = apply_fn is not None and resolved_type != model_type
-    if wrapper_head:
+    through_text_config = apply_fn is not None and resolved_type != model_type
+    # Unless the spec names the wrapper's class, the fused loss patches the tower's `*ForCausalLM`, which that model
+    # never instantiates, so it would report as applied while the logits plane materializes.
+    wrapper_head = through_text_config and not fused_wrapper_head
+    if through_text_config:
         suffix = " (toolkit applier)" if resolved_type in _TOOLKIT_LIGER_APPLIERS else ""
         if is_global_main_process():
             logger.info(
@@ -453,7 +467,9 @@ def apply_liger_kernel(
     # The raw dict: the fold writes `swiglu: False` under EP, a toolkit decision that must not read as a user request.
     requested = frozenset(key for key, value in (liger_kernel_config or {}).items() if value)
     _warn_remote_only_spec_on_native_config(model_type, fallback_type, model_config)
-    applied_config = _run_resolved_applier(model_type, user_overrides, fallback_type, requested)
+    applied_config = _run_resolved_applier(
+        model_type, user_overrides, fallback_type, requested, fused_wrapper_head=_fuses_wrapper_head(model_config)
+    )
     set_config_field_run_scoped(model_config, LIGER_APPLIED_CONFIG_ATTR, applied_config)
     return applied_config
 

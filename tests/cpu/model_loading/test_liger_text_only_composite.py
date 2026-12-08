@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 """A text-only load of a multimodal checkpoint applies Liger to the text sub-config the model carries. Otherwise the
-wrapper fallback keeps the fused loss off and holds the full logits plane."""
+wrapper fallback keeps the fused loss off and holds the full logits plane, unless the family's spec fuses the wrapper's
+own class (Gemma 4)."""
 
 import json
 import logging
@@ -126,6 +127,65 @@ def test_the_composite_class_load_keeps_the_fused_loss_off(checkpoint, flash_nex
     assert getattr(model.config, dispatch.LIGER_APPLIED_CONFIG_ATTR)[FLCE] is False
     assert [call[FLCE] for call in flash_next_applier.calls] == [False]
     assert [r for r in caplog.records if WRAPPER_WARNING in r.getMessage()]
+
+
+@pytest.fixture
+def gemma4_applier(monkeypatch):
+    applier = _RecordingApplier(dispatch._TOOLKIT_LIGER_APPLIERS["gemma4_text"].spec)
+    monkeypatch.setitem(dispatch._TOOLKIT_LIGER_APPLIERS, "gemma4_text", applier)
+    return applier
+
+
+def test_the_gemma4_wrapper_load_takes_the_fused_loss_by_default(gemma4_applier, caplog):
+    """Its spec names the wrapper class, so the reference rows' plain ``use_liger_kernel: true`` fuses the head, and
+    HF's re-application leaves the toolkit's forward bound."""
+    config = tiny_family_model(TINY_MOE_VLM_FAMILIES["gemma4"]).config
+    with caplog.at_level(logging.WARNING, logger=dispatch.__name__):
+        model = _load(config, _eager_build, text_only=False, liger_kernel_config=None)
+
+    assert type(model).__name__ == "Gemma4ForConditionalGeneration"
+    applied = getattr(model.config, dispatch.LIGER_APPLIED_CONFIG_ATTR)
+    assert applied[FLCE] is True and applied["cross_entropy"] is False, applied
+    assert [call[FLCE] for call in gemma4_applier.calls] == [True]
+    assert not [r for r in caplog.records if WRAPPER_WARNING in r.getMessage()], "the wrapper-head refusal fired"
+
+    training_config = SimpleNamespace(use_liger_kernel=True, liger_kernel_config=None)
+    dispatch.finalize_liger_after_direct_load(training_config, True, model)
+    assert training_config.use_liger_kernel is True, "TRL would slice the absent logits of a fused-loss model"
+    assert training_config.liger_kernel_config[FLCE] is False, "upstream's wrapper applier would rebind the head"
+
+
+def test_the_gemma4_wrapper_keeps_a_fused_loss_turned_off(gemma4_applier):
+    """As for every family defaulting to the fused loss, ``cross_entropy`` keeps its family default unless set too."""
+    config = tiny_family_model(TINY_MOE_VLM_FAMILIES["gemma4"]).config
+    applied = dispatch.apply_liger_kernel(config, {FLCE: False, "cross_entropy": True})
+    assert applied[FLCE] is False and applied["cross_entropy"] is True, applied
+    assert [call[FLCE] for call in gemma4_applier.calls] == [False]
+
+
+def test_gemma4s_fused_head_reaches_the_wrapper_and_the_text_class():
+    """Subprocess: the applier rebinds the upstream classes for the rest of the process. Both routes default to the
+    fused loss, and both classes run the toolkit's forward, not upstream's."""
+    script = """
+from transformers.models.gemma4 import modeling_gemma4 as modeling
+
+from halo.model_loading.liger import cross_entropy
+from halo.model_loading.liger.dispatch import apply_liger_kernel
+from tests.common.tiny_models import TINY_MOE_FAMILIES, TINY_MOE_VLM_FAMILIES, tiny_family_model
+
+failures = []
+for family in (TINY_MOE_VLM_FAMILIES["gemma4"], TINY_MOE_FAMILIES["gemma4_text"]):
+    config = tiny_family_model(family).config
+    applied = apply_liger_kernel(config, None)
+    if not applied["fused_linear_cross_entropy"] or applied["cross_entropy"]:
+        failures.append(f"{config.model_type} flags {applied}")
+for cls in (modeling.Gemma4ForConditionalGeneration, modeling.Gemma4ForCausalLM):
+    if cls.forward.__module__ != cross_entropy.__name__:
+        failures.append(f"{cls.__name__} runs {cls.forward.__module__}.{cls.forward.__qualname__}")
+print("FAILURES:" + "|".join(failures))
+"""
+    failures = probe_findings(script, "FAILURES:")
+    assert not failures, "\n".join(failures)
 
 
 def _nemotron_flags(config, **overrides) -> dict:
