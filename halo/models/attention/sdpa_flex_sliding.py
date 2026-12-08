@@ -12,6 +12,11 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
 from halo.env import env_flag
 from halo.kernels.fp32_matmul import bmm_fp32, to_autocast_dtype
+from halo.kernels.wide_head_attention import (
+    supports_wide_head_attention,
+    warm_wide_head_attention,
+    wide_head_attention,
+)
 from halo.log import warn_once
 from halo.models.attention.gpt_oss_sinks import uses_gpt_oss_sinks
 from halo.models.attention.layout import AttentionCall, attention_call, attention_calls, has_sliding_window_layers
@@ -432,6 +437,28 @@ def _flex_serves(
     return False
 
 
+def wide_head_flash_enabled() -> bool:
+    return env_flag("HALO_WIDE_HEAD_FLASH", True)
+
+
+def _wide_head_flash_runs(call: AttentionCall) -> bool:
+    return call.head_dim > FLASH_MAX_HEAD_DIM and call.head_dim == call.v_head_dim and call.window is None
+
+
+def _document_starts(query: torch.Tensor, attention_mask: torch.Tensor | None, causal: bool) -> torch.Tensor | None:
+    """Per token, its document's first position as int32 ``[B, S]``, when each query attends exactly its own document
+    up to itself (an unmasked causal row is one document); ``None`` otherwise."""
+    batch, _, seq, _ = query.shape
+    if attention_mask is None:
+        return torch.zeros(batch, seq, dtype=torch.int32, device=query.device) if causal else None
+    documents = causal_documents(attention_mask) if attention_mask.shape == (batch, 1, seq, seq) else None
+    if documents is None:
+        return None
+    cu_seqlens = documents[0]
+    starts = cu_seqlens[:-1].repeat_interleave(cu_seqlens.diff(), output_size=batch * seq).view(batch, seq)
+    return starts - torch.arange(0, batch * seq, seq, device=query.device, dtype=torch.int32)[:, None]
+
+
 def _varlen_serves(query: torch.Tensor, key: torch.Tensor, attention_mask: torch.Tensor | None) -> bool:
     return (
         attention_mask is not None
@@ -453,8 +480,9 @@ def flex_sliding_attention(
     is_causal: bool | None = None,
     **kwargs,
 ) -> tuple[torch.Tensor, None]:
-    """Mem-efficient-only causal global calls within the budget on matmul attention, masked causal calls on
-    FlexAttention, wide-head ones past the budget on mem-efficient attention per document, the rest on ``sdpa``."""
+    """Wide-head causal global calls on the wide-head flash kernel, other mem-efficient-only causal global calls within
+    the budget on matmul attention, masked causal calls on FlexAttention, wide-head ones past the budget on
+    mem-efficient attention per document, the rest on ``sdpa``."""
     boolean_mask = attention_mask is None or attention_mask.dtype == torch.bool
     eligible = (
         query.is_cuda
@@ -472,6 +500,13 @@ def flex_sliding_attention(
         and (query.shape[-1] > FLASH_MAX_HEAD_DIM or not torch.backends.cuda.flash_sdp_enabled())
     )
     scale = query.shape[-1] ** -0.5 if scaling is None else scaling
+    if mem_efficient_only and query.shape[-1] > FLASH_MAX_HEAD_DIM and wide_head_flash_enabled():
+        flash_inputs = to_autocast_dtype(query, key, value)
+        causal = module.is_causal if is_causal is None else is_causal
+        supported = supports_wide_head_attention(*flash_inputs)
+        starts = _document_starts(query, attention_mask, causal) if supported else None
+        if starts is not None:
+            return wide_head_attention(*flash_inputs, starts, scale), None
     if (
         mem_efficient_only
         and query.shape[:-1].numel() * key.shape[-2] * _SAVED_BYTES_PER_SCORE <= MATMUL_GLOBAL_BUDGET_BYTES
@@ -543,11 +578,15 @@ def warm_flex_sliding_kernels(
     global _warmed_deterministic
     if effective_attn_implementation(model.config) != SDPA_FLEX_SLIDING:
         return
+    if device is None:
+        device = torch.device(f"cuda:{torch.cuda.current_device()}")
+    if wide_head_flash_enabled():
+        for call in {call for call in attention_calls(model) if _wide_head_flash_runs(call)}:
+            scale = call.head_dim**-0.5 if call.scaling is None else call.scaling
+            warm_wide_head_attention(call.heads, call.kv_heads, call.head_dim, scale, dtype=dtype, device=device)
     calls = flex_attention_calls(model)
     if not calls:  # no graph for a later mode to miss
         return
-    if device is None:
-        device = torch.device(f"cuda:{torch.cuda.current_device()}")
     for call in sorted(calls, key=str):
         span = max(call.window or 0, _TILE)
         seq = 2 * span + 3  # past the window and a tile, off the tile edge (the padded path)
