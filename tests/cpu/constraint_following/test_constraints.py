@@ -112,6 +112,7 @@ CHECKS = [
     (ResponseLanguage(language="spanish"), "The council approved the transit budget for the city.", False),
     (NoFirstPerson(), "The council voted. The US grant pays for it.", True),
     (NoFirstPerson(), "We think the council voted.", False),
+    (NoFirstPerson(), "WE THINK THE COUNCIL VOTED.", False),
 ]
 
 
@@ -175,6 +176,7 @@ def test_detect_language(text, expected):
         (NumberedList(count=3), NoDigits()),
         (WrapInQuotes(), EndPhrase(phrase="End of brief.")),
         (ResponseLanguage(language="german"), KeywordOrder(first="budget", second="buses")),
+        (Postscript(), Lowercase()),
     ],
 )
 def test_conflicting_pair_is_incompatible(first, second):

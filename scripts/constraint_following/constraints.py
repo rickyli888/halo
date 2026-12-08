@@ -25,7 +25,11 @@ SENTENCE_END = re.compile(r"[.!?]+[\"'”’)\]]*(?=\s|$)")
 ABBREVIATIONS = frozenset(
     {"e.g", "i.e", "etc", "vs", "mr", "mrs", "ms", "dr", "prof", "st", "u.s", "u.k", "no", "fig"}
 )
-FIRST_PERSON = re.compile(r"\b(?:I|[Mm]e|[Mm]y|[Mm]ine|[Mm]yself|[Ww]e|[Uu]s|[Oo]ur|[Oo]urs|[Oo]urselves)\b")
+# Title-case and all-caps forms, except all-caps "US", which names the country.
+FIRST_PERSON = re.compile(
+    r"\b(?:I|[Mm]e|ME|[Mm]y|MY|[Mm]ine|MINE|[Mm]yself|MYSELF|[Ww]e|WE|[Uu]s|[Oo]ur|OUR|[Oo]urs|OURS|[Oo]urselves|"
+    r"OURSELVES)\b"
+)
 QUOTED_SPAN = re.compile(r"\"([^\"\n]+)\"|“([^”\n]+)”")
 BOLD_SPAN = re.compile(r"\*\*[^*\n]+?\*\*")
 TITLE_SPAN = re.compile(r"<<[^<>\n]+>>")
@@ -635,7 +639,7 @@ class EndPhrase(Constraint):
 class Postscript(Constraint):
     kind: ClassVar[str] = "postscript"
     claims: ClassVar[frozenset[str]] = frozenset({"postscript", "end"})
-    excludes: ClassVar[frozenset[str]] = frozenset({"json"})
+    excludes: ClassVar[frozenset[str]] = frozenset({"json", "case"})
 
     @classmethod
     def sample(cls, rng: random.Random, document: DocumentTerms) -> Constraint | None:

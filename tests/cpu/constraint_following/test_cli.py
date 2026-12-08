@@ -64,25 +64,26 @@ def test_score_reads_both_answer_formats_alike(tasks_file, tmp_path):
     )
 
 
-def test_sft_keeps_the_first_answer_meeting_every_constraint(tmp_path):
-    def task(task_id):
-        return Task(
-            task_id=task_id,
-            split="train",
-            seed=0,
-            document_id="doc",
-            url="https://example.org/a",
-            source="govuk_news",
-            genre="news",
-            verb="summarize",
-            layout="task_first",
-            constraints=(Lowercase(), NoCommas()),
-            document=TEXT,
-            prompt="Summarize.",
-        )
+def rule_task(task_id: str) -> Task:
+    return Task(
+        task_id=task_id,
+        split="train",
+        seed=0,
+        document_id="doc",
+        url="https://example.org/a",
+        source="govuk_news",
+        genre="news",
+        verb="summarize",
+        layout="task_first",
+        constraints=(Lowercase(), NoCommas()),
+        document=TEXT,
+        prompt="Summarize.",
+    )
 
+
+def test_sft_keeps_the_first_answer_meeting_every_constraint(tmp_path):
     tasks_path, answers, out = tmp_path / "tasks.jsonl", tmp_path / "answers.jsonl", tmp_path / "sft.jsonl"
-    cli.write_jsonl(tasks_path, [task("passes").to_dict(), task("fails").to_dict()])
+    cli.write_jsonl(tasks_path, [rule_task("passes").to_dict(), rule_task("fails").to_dict()])
     cli.write_jsonl(
         answers,
         [
@@ -96,6 +97,29 @@ def test_sft_keeps_the_first_answer_meeting_every_constraint(tmp_path):
     assert [(row["task_id"], row["prompt"][-1]["content"]) for row in cli.read_jsonl(out)] == [
         ("passes", "the budget passed.")
     ]
+
+
+def test_grpo_groups_carry_rewards_and_drop_uniform_groups(tmp_path):
+    tasks_path, answers, out = tmp_path / "tasks.jsonl", tmp_path / "answers.jsonl", tmp_path / "grpo.jsonl"
+    cli.write_jsonl(tasks_path, [rule_task("mixed").to_dict(), rule_task("uniform").to_dict()])
+    cli.write_jsonl(
+        answers,
+        [
+            {"task_id": "mixed", "response": "the budget passed."},
+            {"task_id": "mixed", "response": "The budget, passed."},
+            {"task_id": "mixed", "response": "The budget passed."},
+            {"task_id": "uniform", "response": "the budget passed."},
+            {"task_id": "uniform", "response": "the buses arrive."},
+        ],
+    )
+    cli.main(["grpo", "--tasks", str(tasks_path), "--answers", str(answers), "--out", str(out)])
+    (row,) = cli.read_jsonl(out)
+    assert (row["task_id"], row["prompt"], row["completions"][1], row["rewards"]) == (
+        "mixed",
+        [{"role": "user", "content": "Summarize."}],
+        [{"role": "assistant", "content": "The budget, passed."}],
+        [1.0, 0.0, 0.5],
+    )
 
 
 def test_missing_answers_are_scored_as_failures(tasks_file, tmp_path):

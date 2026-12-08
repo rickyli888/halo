@@ -1,6 +1,7 @@
 """Constraint-following data and eval pipeline: ``discover`` candidate pages, ``collect`` (scrape) and ``prepare``
 them as documents, ``build`` the tasks of a split, ``generate`` answers from an OpenAI-compatible server, turn
-accepted answers into ``sft`` rows and ``score`` answers against their tasks.
+accepted answers into ``sft`` rows, sampled answers into offline ``grpo`` groups, and ``score`` answers against their
+tasks.
 
     python scripts/constraint_following/cli.py score --tasks eval.jsonl --outputs answers.jsonl
 """
@@ -242,6 +243,26 @@ def _sft(args: argparse.Namespace) -> None:
     print(f"accepted {count} of {len(answers)} answered tasks into {args.out}")
 
 
+def _grpo(args: argparse.Namespace) -> None:
+    """Offline GRPO rows (``prompt``, ``completions``, ``rewards``): per task, every sampled answer with its strict
+    constraint pass fraction as the reward; a task with fewer than two answers or one reward for all is left out, as it
+    carries no advantage."""
+    answers = _answers_by_task(args.answers)
+    rows = []
+    for row in read_jsonl(args.tasks):
+        task = Task.from_dict(row)
+        sampled = [answer for answer in answers.get(task.task_id, []) if answer is not None]
+        rewards = [evaluation.constraint_reward(task, answer) for answer in sampled]
+        if len(set(rewards)) < 2:
+            continue
+        completions = [[{"role": "assistant", "content": answer}] for answer in sampled]
+        rows.append(
+            {"prompt": task.messages(), "completions": completions, "rewards": rewards, "task_id": task.task_id}
+        )
+    count = write_jsonl(args.out, rows)
+    print(f"wrote {count} groups of {len(answers)} answered tasks into {args.out}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -304,6 +325,12 @@ def build_parser() -> argparse.ArgumentParser:
     sft.add_argument("--teacher", required=True)
     sft.add_argument("--out", type=Path, required=True)
     sft.set_defaults(handler=_sft)
+
+    grpo = commands.add_parser("grpo", help="offline GRPO groups from sampled answers and their constraint rewards")
+    grpo.add_argument("--tasks", type=Path, required=True)
+    grpo.add_argument("--answers", type=Path, required=True)
+    grpo.add_argument("--out", type=Path, required=True)
+    grpo.set_defaults(handler=_grpo)
     return parser
 
 
