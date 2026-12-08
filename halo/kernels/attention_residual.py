@@ -16,7 +16,8 @@ from torch.autograd.function import once_differentiable
 # pads its states to 8 or to 16, the two widths the warm-up compiles.
 MAX_STATES = 16
 _STATE_WIDTHS = (8, MAX_STATES)
-# Columns per step of the hidden loop, and the warps that share them.
+# Columns per step of the hidden loop at the narrow state width, halved at the wide one to hold the tile's registers,
+# and the warps that share them.
 _BLOCK = 256
 _NUM_WARPS = 8
 
@@ -130,7 +131,8 @@ def _backward_kernel(
 
 def _launch_options(states: int, queries: int) -> dict:
     width = next(width for width in _STATE_WIDTHS if states <= width)
-    return {"S_PAD": width, "Q_PAD": triton.next_power_of_2(queries), "BLOCK": _BLOCK, "num_warps": _NUM_WARPS}
+    block = _BLOCK * _STATE_WIDTHS[0] // width
+    return {"S_PAD": width, "Q_PAD": triton.next_power_of_2(queries), "BLOCK": block, "num_warps": _NUM_WARPS}
 
 
 class _AttentionResidual(torch.autograd.Function):

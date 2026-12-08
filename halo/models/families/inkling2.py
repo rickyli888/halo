@@ -1,11 +1,12 @@
 """Inkling 2's patched forwards, on its classes and on Inkling-2-Mini's copies of them: the router and Mini's message
 gates at the run dtype, the compact relative logits ``inkling2_relative_flex`` reads, short convolutions whose taps
-stop at the start of each packed document, the unweighted norm on torch's fused kernel, and the block and message
-attention residuals on one Triton kernel per direction (``HALO_INKLING2_RESIDUAL_KERNELS``), else as plain matmuls."""
+stop at the start of each packed document, and under ``HALO_INKLING2_KERNELS`` the unweighted norm on torch's fused
+kernel and the block and message attention residuals on one Triton kernel per direction, else as plain matmuls."""
 
 from __future__ import annotations
 
 import functools
+import itertools
 import logging
 import math
 
@@ -48,6 +49,9 @@ _RESIDUAL_CLASSES = (
     inkling2_loop_modeling.Inkling2LoopMessageAttentionResidual,
 )
 
+# The input dtypes whose norm upstream computes in fp32 and rounds once, as torch's fused kernel does.
+_FUSED_NORM_DTYPES = (torch.bfloat16, torch.float16, torch.float32)
+
 _warned_residual_fallbacks: set[int] = set()
 
 
@@ -63,9 +67,10 @@ def _router_forward(self, hidden_states: torch.Tensor) -> tuple[torch.Tensor, to
     return logits, weights * self.routed_scaling_factor, indices
 
 
-def uses_residual_kernels() -> bool:
-    """Read per call, so a test or an A/B toggles without reinstalling."""
-    return env_flag("HALO_INKLING2_RESIDUAL_KERNELS", True)
+def uses_inkling2_kernels() -> bool:
+    """Read per call, so a test or an A/B toggles without reinstalling. Under autocast upstream's matmuls run in the
+    autocast dtype, which neither fused path computes, so autocast takes upstream's forms."""
+    return env_flag("HALO_INKLING2_KERNELS", True) and not torch.is_autocast_enabled("cuda")
 
 
 def _attention_residual(self, block_states, partial_block_states, queries):
@@ -74,7 +79,7 @@ def _attention_residual(self, block_states, partial_block_states, queries):
     attention for this family, the same two matmuls and softmax as the fallback here; on CUDA one Triton kernel per
     direction computes it without the fp32 ``[..., blocks, hidden]`` stack and its normalized copy."""
     states = block_states.shape[-2] + 1
-    if partial_block_states.is_cuda and uses_residual_kernels():
+    if partial_block_states.is_cuda and uses_inkling2_kernels():
         if states <= MAX_STATES:
             return attention_residual(block_states, partial_block_states, queries, self.norm.eps)
         if is_global_main_process():
@@ -129,7 +134,10 @@ def _message_attention_residual_forward(self, block_states, partial_block_states
 
 def _unweighted_rms_norm_forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
     """Upstream's fp32 ``x * rsqrt(mean(x^2) + eps)`` cast back to the input dtype, as torch's fused kernel computes it
-    in one launch per direction."""
+    in one launch per direction; another dtype, the knob off or autocast run upstream's forward, which Mini's class
+    copies."""
+    if hidden_states.dtype not in _FUSED_NORM_DTYPES or not uses_inkling2_kernels():
+        return UPSTREAM_UNWEIGHTED_RMS_NORM_FORWARD(self, hidden_states)
     return F.rms_norm(hidden_states, (hidden_states.shape[-1],), None, self.eps)
 
 
@@ -372,22 +380,29 @@ def _patch_module(modeling, prefix: str, decoder_layers: tuple[str, ...]) -> Non
         patch_layer_forward(layer, _decoder_layer_forward(layer.forward))
 
 
-def warm_inkling2_residual_kernels(model: nn.Module) -> None:
-    """Compile the attention-residual kernels each CUDA residual of ``model`` launches, for block states in the input
-    embedding's dtype, so no step compiles one. Rank-local; a no-op with the knob off."""
-    if not uses_residual_kernels() or not torch.cuda.is_available():
-        return
-    layouts = {
+def inkling2_residual_layouts(model: nn.Module) -> set[tuple[torch.device, int, int]]:
+    """``(device, hidden size, queries per call)`` of each attention residual of ``model``."""
+    return {
         (module.query.device, module.query.shape[-1], 1 if module.query.dim() == 1 else module.query.shape[-2])
         for module in model.modules()
         if isinstance(module, _RESIDUAL_CLASSES)
     }
-    block_dtype = model.get_input_embeddings().weight.dtype
-    warmed = [layout for layout in sorted(layouts, key=str) if layout[0].type == "cuda"]
-    for device, hidden, queries in warmed:
+
+
+def warm_inkling2_residual_kernels(model: nn.Module) -> None:
+    """Compile the attention-residual kernels each CUDA residual of ``model`` launches, for block states in the input
+    embedding's dtype (bf16 and fp32 on a model without one), so no step compiles one. Rank-local; a no-op with the
+    knob off."""
+    if not uses_inkling2_kernels() or not torch.cuda.is_available():
+        return
+    layouts = sorted((layout for layout in inkling2_residual_layouts(model) if layout[0].type == "cuda"), key=str)
+    if not layouts:
+        return
+    embeddings = model.get_input_embeddings() if hasattr(model, "get_input_embeddings") else None
+    block_dtypes = (embeddings.weight.dtype,) if embeddings is not None else (torch.bfloat16, torch.float32)
+    for (device, hidden, queries), block_dtype in itertools.product(layouts, block_dtypes):
         warm_attention_residual_kernels(device, block_dtype, hidden, queries)
-    if warmed:
-        logger.info(f"Compiled the attention-residual kernels of {len(warmed)} residual layout(s) (forward and backward)")
+    logger.info(f"Compiled the attention-residual kernels of {len(layouts)} residual layout(s) (forward and backward)")
 
 
 def apply_inkling2_patches() -> None:

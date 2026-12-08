@@ -24,12 +24,12 @@ from tests.common.rank_log import log
 
 DEV = "cuda"
 HIDDEN, BLOCKS, TOKENS = 4608, 8, 8192
-KNOB = "HALO_INKLING2_RESIDUAL_KERNELS"
+KNOB = "HALO_INKLING2_KERNELS"
 
 
 def _scored(forward, module, block_states, partial, probe):
-    """``(outputs, input gradients, seconds, peak GiB above the inputs)`` of one forward and backward."""
-    block_states.grad = partial.grad = None
+    """``(outputs, input and query gradients, seconds, peak GiB above the inputs)`` of one forward and backward."""
+    block_states.grad = partial.grad = module.query.grad = None
     torch.cuda.synchronize()
     torch.cuda.reset_peak_memory_stats()
     base = torch.cuda.memory_allocated()
@@ -39,7 +39,12 @@ def _scored(forward, module, block_states, partial, probe):
     torch.cuda.synchronize()
     seconds = time.perf_counter() - start
     peak = (torch.cuda.max_memory_allocated() - base) / 2**30
-    return outputs.detach(), (block_states.grad.float(), partial.grad.clone()), seconds, peak
+    return (
+        outputs.detach(),
+        (block_states.grad.float(), partial.grad.clone(), module.query.grad.clone()),
+        seconds,
+        peak,
+    )
 
 
 def _compare(name, upstream_forward, toolkit_forward, module, block_states, partial, probe) -> None:
@@ -62,6 +67,9 @@ def _compare(name, upstream_forward, toolkit_forward, module, block_states, part
         torch.testing.assert_close(toolkit[1][0], upstream[1][0], rtol=1e-2, atol=2e-2)
         partial_tolerance = 1e-4 if partial.dtype == torch.float32 else 2e-2
         torch.testing.assert_close(toolkit[1][1], upstream[1][1], rtol=partial_tolerance, atol=partial_tolerance)
+        # Summed over every position, in another order: held as a whole to fp32 sums' agreement.
+        query_error = (toolkit[1][2] - upstream[1][2]).norm() / upstream[1][2].norm()
+        assert query_error < 1e-4, f"{label}'s query gradient is {query_error:.2e} off upstream's"
     # The matmuls hold upstream's fp32 stack and its normalized copy; the kernel holds neither.
     kernel_peak = runs["kernel"][3]
     assert kernel_peak < upstream[3], f"the kernel peaks at {kernel_peak:.2f} GiB, upstream {upstream[3]:.2f}"

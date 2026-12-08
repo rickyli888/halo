@@ -22,8 +22,10 @@ def matmuls(block_states, partial, queries, eps):
     return weights.transpose(-1, -2) @ stacked
 
 
-def scored(forward, *inputs):
+def scored(forward, *inputs, frozen_queries=False):
     leaves = [t.detach().clone().requires_grad_() for t in inputs]
+    if frozen_queries:
+        leaves[-1].requires_grad_(False)
     out = forward(*leaves, 1e-6)
     probe = torch.linspace(-1.0, 1.0, out.numel()).view_as(out)
     (out * probe).sum().backward()
@@ -32,13 +34,17 @@ def scored(forward, *inputs):
 
 torch.manual_seed(0)
 mismatches = []
-# 200 columns: three full 64-column steps and a ragged one. Nine states are Inkling-2-Small's final residual.
+# 600 columns: several steps of the hidden loop at either state width, the last one ragged. Nine states, Inkling-2-
+# Small's final residual, take the wide width.
 for blocks, queries, block_dtype, partial_dtype in {cases}:
-    block_states = torch.randn(2, 3, blocks, 200).to(block_dtype)
-    partial = (3 * torch.randn(2, 3, 200)).to(partial_dtype)
-    query = torch.randn(queries, 200)
+    block_states = torch.randn(2, 3, blocks, 600).to(block_dtype)
+    partial = (3 * torch.randn(2, 3, 600)).to(partial_dtype)
+    query = torch.randn(queries, 600)
     got = scored(attention_residual, block_states, partial, query)
     want = scored(matmuls, block_states, partial, query)
+    frozen = scored(attention_residual, block_states, partial, query, frozen_queries=True)
+    if frozen[3] is not None or any(not torch.equal(f, g) for f, g in zip(frozen[:3], got[:3])):
+        mismatches.append(f"{{blocks}} blocks, {{queries}} queries: frozen queries change the other results")
     for name, g, w in zip(("out", "block_states", "partial", "queries"), got, want, strict=True):
         tolerance = 1e-5 if g.dtype == torch.float32 else 2e-2
         if g.dtype != w.dtype or not torch.allclose(g, w, rtol=tolerance, atol=tolerance):
