@@ -18,6 +18,7 @@ from halo.models.families import inkling2
 from halo.models.families.inkling2 import (
     _block_attention_residual_forward,
     apply_inkling2_patches,
+    warm_inkling2_layer_kernels,
     warm_inkling2_residual_kernels,
 )
 
@@ -141,10 +142,10 @@ def test_the_knob_off_a_cpu_residual_or_no_residual_warms_nothing(residual_model
     assert calls == []
 
 
-def test_the_patches_register_the_warm_up(monkeypatch):
+def test_the_patches_register_the_warm_ups(monkeypatch):
     monkeypatch.setattr(kernel_warmups, "_warmups", [])
     apply_inkling2_patches()
-    assert kernel_warmups._warmups == [warm_inkling2_residual_kernels]
+    assert kernel_warmups._warmups == [warm_inkling2_residual_kernels, warm_inkling2_layer_kernels]
 
 
 if __name__ == "__main__":
