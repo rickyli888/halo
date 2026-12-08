@@ -345,10 +345,15 @@ def test_the_glu_check_rejects_a_scaled_or_clamped_body():
 
 
 def _declared_head_attributes(spec, head_class_name: str) -> set[str]:
-    """Specs resolve by class name, so a bare class of that name stands in for the native or remote head."""
+    """Specs resolve by class name, so a bare class of that name stands in for the native or remote head. A config
+    declaring ``final_logit_softcapping`` sets it, as its head caps whenever the field is set."""
     head_class = type(head_class_name, (), {})
-    transform = resolve_head_transform_spec(head_class).transform(CONFIG_MAPPING[spec.model_types[0]]())
-    return {"logit_scale"} if transform.logit_scale is not None else set()
+    config = CONFIG_MAPPING[spec.model_types[0]]()
+    if hasattr(config, "final_logit_softcapping"):
+        config.final_logit_softcapping = 30.0
+    transform = resolve_head_transform_spec(head_class).transform(config)
+    declared = {"logit_scale": transform.logit_scale, "tanh": transform.softcap}
+    return {attribute for attribute, value in declared.items() if value is not None}
 
 
 def test_declared_heads_do_nothing_the_fused_loss_would_drop(subtests):
@@ -437,6 +442,7 @@ from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 from tests.common.liger_appliers import liger_applier
 from tests.common.models import (
     TINY_COHERE2_MOE_CONFIG,
+    TINY_GEMMA4_MOE_CONFIG,
     TINY_GLM4_MOE_LITE_CONFIG,
     TINY_NEMOTRON_H_CONFIG,
     TINY_QWEN4_EXP_CONFIG,
@@ -445,6 +451,7 @@ from tests.common.models import (
 failures = []
 for model_type, tiny in (
     ("cohere2_moe", TINY_COHERE2_MOE_CONFIG),
+    ("gemma4_text", {**TINY_GEMMA4_MOE_CONFIG, "final_logit_softcapping": 0.05}),
     ("glm4_moe_lite", TINY_GLM4_MOE_LITE_CONFIG),
     ("nemotron_h", TINY_NEMOTRON_H_CONFIG),
     ("qwen4_exp_text", TINY_QWEN4_EXP_CONFIG),

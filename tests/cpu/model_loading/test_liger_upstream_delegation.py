@@ -77,7 +77,8 @@ def test_the_taken_over_roles_are_declared_where_upstreams_variant_is_wrong():
     by_type = {spec.model_types[0]: spec for spec in DELEGATING_SPECS}
     assert by_type["gpt_oss"].upstream_off == ("rms_norm",)
     assert by_type["gpt_oss"].rms_norm == ("GptOssRMSNorm",) and by_type["gpt_oss"].rms_norm_casting_mode == "gemma"
-    assert by_type["gemma4_text"].upstream_off == ("geglu", "rms_norm")
+    assert by_type["gemma4_text"].upstream_off == ("geglu", "rms_norm", "fused_linear_cross_entropy")
+    assert by_type["gemma4_text"].causal_lm == ("Gemma4ForCausalLM", "Gemma4ForConditionalGeneration")
     assert by_type["gemma4_text"].rms_norm == ("Gemma4RMSNorm",)
     assert by_type["gemma4_text"].rms_norm_kernel == "native"
     assert by_type["gemma4_text"].glu_mlp == ("Gemma4TextMLP",)
@@ -113,9 +114,9 @@ def test_a_delegating_applier_offers_upstreams_knobs_with_the_toolkit_loss_conve
     upstream = inspect.signature(applier.upstream).parameters
     assert set(parameters) == set(upstream)
     # Liger defaults to FLCE on / CE off; the toolkit's are the reverse, because CE keeps the logits every metric
-    # reads.
-    assert parameters["cross_entropy"].default is True
-    assert parameters["fused_linear_cross_entropy"].default is False
+    # reads, unless the spec opts its binding logits plane into FLCE.
+    assert parameters["cross_entropy"].default is not spec.flce_default
+    assert parameters["fused_linear_cross_entropy"].default is spec.flce_default
     for name in set(upstream) - {"cross_entropy", "fused_linear_cross_entropy", "model"}:
         assert parameters[name].default == upstream[name].default, f"{name} default drifted from upstream's"
 
@@ -174,6 +175,27 @@ def test_a_delegating_spec_may_still_choose_the_familys_loss_default():
     parameters = inspect.signature(LigerApplier(spec)).parameters
     assert parameters["fused_linear_cross_entropy"].default is True
     assert parameters["cross_entropy"].default is False
+
+
+def test_a_delegating_spec_fusing_its_head_must_withhold_upstreams():
+    """Upstream's fused forward and the toolkit's would both claim the head."""
+    with pytest.raises(ValueError, match="add it to upstream_off"):
+        LigerFamilySpec(
+            model_types=("qwen3_next",),
+            modeling_module=QWEN3_NEXT_MODELING,
+            causal_lm=("Qwen3NextForCausalLM",),
+            delegates_to_upstream=True,
+        )
+    spec = LigerFamilySpec(
+        model_types=("qwen3_next",),
+        modeling_module=QWEN3_NEXT_MODELING,
+        causal_lm=("Qwen3NextForCausalLM",),
+        delegates_to_upstream=True,
+        upstream_off=("fused_linear_cross_entropy",),
+    )
+    applier = LigerApplier(spec)
+    assert applier.hands_upstream("fused_linear_cross_entropy") is False
+    assert applier.hands_upstream("rms_norm") is True
 
 
 def test_a_delegating_spec_that_adds_nothing_is_refused():
