@@ -1,7 +1,8 @@
-"""The ``inkling2_relative_flex`` attention: Inkling 2's attention layers on compiled FlexAttention, the relative
-logits read per score at their compact ``[batch, heads, q_len, rel_extent]`` size, the sinks applied from the softmax
-normalizer, and causality, the sliding window, padding and packed documents in one block mask per row and forward. A
-KV-cache decode step runs the eager attention."""
+"""The ``inkling2_relative_flex`` attention: Inkling 2's attention layers with the relative logits read per score at
+their compact ``[batch, heads, q_len, rel_extent]`` size, the sinks applied from the softmax normalizer, and
+causality, the sliding window, padding and packed documents from each row's first keys. On CUDA in 16 bits the whole
+batch runs on the relative flash kernel (``HALO_INKLING2_RELATIVE_FLASH``); otherwise compiled FlexAttention runs one
+block mask per row. A KV-cache decode step runs the eager attention."""
 
 from __future__ import annotations
 
@@ -15,13 +16,22 @@ from torch.nn.attention.flex_attention import AuxRequest, BlockMask, create_bloc
 from transformers.masking_utils import ALL_MASK_ATTENTION_FUNCTIONS, eager_mask, flash_attention_mask
 from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
+from halo.env import env_flag
+from halo.kernels.relative_flash_attention import (
+    RowBounds,
+    build_row_bounds,
+    relative_flash_attention,
+    supports_relative_flash_attention,
+)
+
 logger = logging.getLogger(__name__)
 
 INKLING2_RELATIVE_FLEX = "inkling2_relative_flex"
 
-# Set on the forward's ``position_ids``, so every layer and the checkpoint recompute share the masks and they are freed
-# with the forward.
+# Set on the forward's ``position_ids``, so every layer and the checkpoint recompute share the masks and bounds and
+# they are freed with the forward.
 _BLOCK_MASKS_ATTR = "_inkling2_relative_flex_block_masks"
+_ROW_BOUNDS_ATTR = "_inkling2_relative_flash_bounds"
 
 # Inkling-2-Mini's are transformers' copies of Inkling 2's, classes of their own.
 _ATTENTION_CLASSES = (
@@ -67,6 +77,32 @@ def _first_keys(position_ids: torch.Tensor, window: int | None, batch: int, leng
     if window is not None:
         first = torch.maximum(first, index - (window - 1))
     return first
+
+
+def uses_relative_flash(query: torch.Tensor, key: torch.Tensor, value: torch.Tensor) -> bool:
+    """Read per call, so a test or an A/B toggles without reinstalling."""
+    return env_flag("HALO_INKLING2_RELATIVE_FLASH", True) and supports_relative_flash_attention(query, key, value)
+
+
+def _row_bounds(
+    position_ids: torch.Tensor, padding_mask: torch.Tensor | None, window: int | None, batch: int, length: int
+) -> RowBounds:
+    cache = getattr(position_ids, _ROW_BOUNDS_ATTR, None)
+    if cache is None:
+        cache = {}
+        setattr(position_ids, _ROW_BOUNDS_ATTR, cache)
+    key = (window, batch, length)
+    entry = cache.get(key)
+    if entry is not None and entry[0] is padding_mask:
+        return entry[1]
+    first = _first_keys(position_ids, window, batch, length)
+    if padding_mask is None:
+        valid = torch.ones(batch, length, dtype=torch.int32, device=first.device)
+    else:
+        valid = padding_mask.bool().to(torch.int32)
+    bounds = build_row_bounds(first, valid)
+    cache[key] = (padding_mask, bounds)
+    return bounds
 
 
 def _row_block_mask(first: torch.Tensor, valid: torch.Tensor) -> BlockMask:
@@ -193,6 +229,9 @@ def inkling2_relative_flex_attention(
         position_ids = torch.arange(length, device=query.device).unsqueeze(0)
     if attention_mask is not None and attention_mask.dim() != 2:
         raise ValueError(f"{INKLING2_RELATIVE_FLEX} takes a 2D padding mask, got shape {tuple(attention_mask.shape)}.")
+    if uses_relative_flash(query, key, value):
+        bounds = _row_bounds(position_ids, attention_mask, sliding_window, batch, length)
+        return relative_flash_attention(query, key, value, position_bias, sinks.squeeze(-1), bounds, scaling), None
     block_masks = _row_block_masks(position_ids, attention_mask, sliding_window, batch, length)
     padding = max(_MIN_ROW_LENGTH - length, 0)
     if padding:
@@ -262,37 +301,50 @@ def _warmup_calls(model: torch.nn.Module) -> set[_WarmupCall]:
 def warm_inkling2_relative_flex_kernels(
     model: torch.nn.Module, *, dtype: torch.dtype, device: torch.device | None = None
 ) -> None:
-    """Compile the block-mask graph and, per attention signature of the model, the training and forward-only graphs,
-    so no rank compiles one mid-run. Rank-local; the caller fences it."""
+    """Per attention signature of the model, compile the relative flash kernels where they serve the call, else the
+    block-mask graph and the training and forward-only FlexAttention graphs, so no rank compiles one mid-run.
+    Rank-local; the caller fences it."""
     calls = _warmup_calls(model)
     if not calls:
         return
     if device is None:
         device = torch.device(f"cuda:{torch.cuda.current_device()}")
+    flash_calls = 0
     for call in sorted(calls, key=str):
         span = max(call.extent, _TILE)
         seq = 2 * span + 3  # past the relative extent (a sliding layer's window), off the tile edge; two documents
         position_ids = torch.cat([torch.arange(span), torch.arange(seq - span)]).to(device).unsqueeze(0)
         for records_grad in (True, False):
-
-            def zeros(*shape, records_grad=records_grad) -> torch.Tensor:
-                return torch.zeros(shape, device=device, dtype=dtype, requires_grad=records_grad)
-
+            # Laid out as the layers' projections emit them, which the kernels' specializations and the compiled
+            # graph's guards key on.
+            query, key, value, position_bias, sinks = (
+                torch.zeros(1, seq, heads, width, device=device, dtype=dtype, requires_grad=records_grad).transpose(
+                    1, 2
+                )
+                for heads, width in (
+                    (call.heads, call.head_dim),
+                    (call.kv_heads, call.head_dim),
+                    (call.kv_heads, call.head_dim),
+                    (call.heads, call.extent),
+                    (call.heads, 1),
+                )
+            )
+            if records_grad and uses_relative_flash(query, key, value):
+                flash_calls += 1
             out, _ = inkling2_relative_flex_attention(
                 None,
-                zeros(1, call.heads, seq, call.head_dim),
-                zeros(1, call.kv_heads, seq, call.head_dim),
-                zeros(1, call.kv_heads, seq, call.head_dim),
+                query,
+                key,
+                value,
                 None,
                 call.scaling,
-                # Laid out as the relative-logits patch emits it: the compiled graph guards on the strides.
-                position_bias=zeros(1, seq, call.heads, call.extent).transpose(1, 2),
-                sinks=zeros(1, call.heads, seq, 1),
+                position_bias=position_bias,
+                sinks=sinks,
                 position_ids=position_ids,
             )
             if records_grad:
                 out.sum().backward()
     logger.info(
-        f"Compiled the {INKLING2_RELATIVE_FLEX} FlexAttention kernels of {len(calls)} call(s) (training and "
-        "forward-only)"
+        f"Compiled the {INKLING2_RELATIVE_FLEX} kernels of {len(calls)} call(s), training and forward-only: "
+        f"{flash_calls} on the relative flash kernel, {len(calls) - flash_calls} on FlexAttention"
     )
