@@ -8,7 +8,12 @@ from dataclasses import dataclass
 from typing import Literal, get_args
 
 # Upstream flags a delegating spec may withhold, each mapped to the spec field that must then be non-empty.
-_WITHHOLDABLE_UPSTREAM_ROLES = {"rms_norm": "rms_norm", "swiglu": "glu_mlp", "geglu": "glu_mlp"}
+_WITHHOLDABLE_UPSTREAM_ROLES = {
+    "rms_norm": "rms_norm",
+    "swiglu": "glu_mlp",
+    "geglu": "glu_mlp",
+    "fused_linear_cross_entropy": "causal_lm",
+}
 
 _RMS_NORM_CASTING_MODES = ("llama", "gemma")
 
@@ -40,7 +45,8 @@ class LigerFamilySpec:
     # MLP classes whose forward is exactly `down(act(gate(x)) * up(x))` over `gate_proj`/`up_proj`/
     # `down_proj`. A clamped, scaled or differently-named GLU must not be listed.
     glu_mlp: tuple[str, ...] = ()
-    # `*ForCausalLM` classes whose forward the generic fused loss reproduces exactly.
+    # `*ForCausalLM` classes, and multimodal `*ForConditionalGeneration` wrappers that call `self.model` and
+    # `self.lm_head`, whose forward the generic fused loss reproduces exactly.
     causal_lm: tuple[str, ...] = ()
     # The head casts its logits to fp32, which a forward with no labels keeps: a log-softmax over them runs in that dtype.
     fp32_logits: bool = False
@@ -105,6 +111,13 @@ class LigerFamilySpec:
                     f"LigerFamilySpec for {self.model_types} withholds {flag!r} from upstream without "
                     f"filling that role itself; only {sorted(_WITHHOLDABLE_UPSTREAM_ROLES)} can be taken over."
                 )
+        # Upstream's fused forward and the toolkit's would both claim the head, and HF's re-application rebinds
+        # upstream's on the instance.
+        if self.delegates_to_upstream and self.causal_lm and "fused_linear_cross_entropy" not in self.upstream_off:
+            raise ValueError(
+                f"LigerFamilySpec for {self.model_types} fuses {self.causal_lm} but hands "
+                f"fused_linear_cross_entropy to upstream too; add it to upstream_off."
+            )
         # A role upstream also claims is caught at patch time, on the class upstream replaced.
         if self.delegates_to_upstream and not (
             self.modeling_module and (self.rms_norm or self.gated_rms_norm or self.glu_mlp or self.causal_lm)
@@ -117,8 +130,7 @@ class LigerFamilySpec:
 
 # A multimodal wrapper is listed only where its text tower can be nothing but the family named here; one
 # whose tower may be either of two siblings resolves through `text_config.model_type` instead. GLM-5 Next
-# and Step-3.7 define no `*ForCausalLM`, and both Inklings' heads truncate the vocabulary, so they keep the
-# unfused head.
+# and Step-3.7 define no `*ForCausalLM`, so they keep the unfused head.
 LIGER_FAMILY_SPECS: tuple[LigerFamilySpec, ...] = (
     # Mistral 4, the text tower of `mistral3` checkpoints such as Mistral Small 4. Rotary is
     # interleaved (`rope_interleave`) YARN; the llama-4 log scale is applied to the queries after it.
@@ -258,8 +270,9 @@ LIGER_FAMILY_SPECS: tuple[LigerFamilySpec, ...] = (
         upstream_off=("rms_norm",),
     ),
     # Gemma 4: the norms (fp32 normalize and weight multiply, some weightless) take torch's fused kernel.
-    # Upstream owns the rotary (off) and the head. `geglu` is taken over for `Gemma4TextMLP`, the dense
-    # MLP beside every layer's experts: upstream's swap never checks the activation.
+    # Upstream owns the rotary (off). `geglu` is taken over for `Gemma4TextMLP`, the dense MLP beside every
+    # layer's experts: upstream's swap never checks the activation. The head is taken over on the text class and
+    # the multimodal wrapper alike, both softcapping the `[B*S, 262144]` logits plane, so FLCE is the default.
     LigerFamilySpec(
         model_types=("gemma4_text",),
         modeling_module="transformers.models.gemma4.modeling_gemma4",
@@ -267,8 +280,10 @@ LIGER_FAMILY_SPECS: tuple[LigerFamilySpec, ...] = (
         rms_norm_casting_mode="gemma",
         rms_norm_kernel="native",
         glu_mlp=("Gemma4TextMLP",),
+        causal_lm=("Gemma4ForCausalLM", "Gemma4ForConditionalGeneration"),
+        flce_default=True,
         delegates_to_upstream=True,
-        upstream_off=("geglu", "rms_norm"),
+        upstream_off=("geglu", "rms_norm", "fused_linear_cross_entropy"),
     ),
     # Muse Glimmer. Upstream's applier swaps the `1 + w` sandwich norms, the rotary, the SwiGLU and the tower's
     # LayerNorm, and no GPU row has compared those swaps with the eager forward, so this spec, which replaces it,
