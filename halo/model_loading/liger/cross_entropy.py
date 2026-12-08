@@ -152,12 +152,20 @@ def _fused_causal_lm_loss(
     return loss, token_accuracy
 
 
+def _head_logits(lm_head: nn.Module, fp32_logits: bool, hidden_states: torch.Tensor) -> torch.Tensor:
+    """The output embedding's logits, cast to fp32 ahead of the head transform where the family's head casts, as its
+    softcap then runs in fp32."""
+    logits = lm_head(hidden_states)
+    return logits.float() if fp32_logits else logits
+
+
 def build_lce_forward(router_aux_loss_in_head: bool = False, fp32_logits: bool = False) -> Callable:
     """A fused-loss ``forward`` applying the family's head transform. A logit scale folds onto the hidden states
     (``(s·h) @ Wᵀ == s·(h @ Wᵀ)``), bit-exact in bf16 for power-of-two scales; the softcap runs in the kernel.
     ``router_aux_loss_in_head`` refuses ``output_router_logits``, since nothing would add that term to the
-    objective. ``fp32_logits`` casts the logits of a forward that returns them, as the family's own head does. The
-    backbone takes and returns the cache under the name its forward declares, since remote code keeps the legacy one."""
+    objective. ``fp32_logits`` casts the logits of a forward that returns them ahead of the transform, as the family's
+    own head does. The backbone takes and returns the cache under the name its forward declares, since remote code
+    keeps the legacy one."""
 
     @takes_legacy_cache_names
     def lce_forward(
@@ -203,9 +211,7 @@ def build_lce_forward(router_aux_loss_in_head: bool = False, fp32_logits: bool =
                 self, transform, kept_hidden_states, labels, shift_labels, kwargs
             )
         else:
-            logits = transform.project(self.lm_head, kept_hidden_states)
-            if fp32_logits:
-                logits = logits.float()
+            logits = transform.project(functools.partial(_head_logits, self.lm_head, fp32_logits), kept_hidden_states)
             if labels is not None or shift_labels is not None:
                 loss = self.loss_function(
                     logits=logits, labels=labels, shift_labels=shift_labels, vocab_size=logits.shape[-1], **kwargs

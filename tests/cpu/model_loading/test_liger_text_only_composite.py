@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 """A text-only load of a multimodal checkpoint applies Liger to the text sub-config the model carries. Otherwise the
 wrapper fallback keeps the fused loss off and holds the full logits plane, unless the family's spec fuses the wrapper's
-own class (Gemma 4)."""
+own class (Gemma 4, Inkling 2)."""
 
 import json
 import logging
@@ -163,25 +163,34 @@ def test_the_gemma4_wrapper_keeps_a_fused_loss_turned_off(gemma4_applier):
     assert [call[FLCE] for call in gemma4_applier.calls] == [False]
 
 
-def test_gemma4s_fused_head_reaches_the_wrapper_and_the_text_class():
+@pytest.mark.parametrize(
+    ("modeling", "wrapper", "text", "prefix"),
+    [
+        ("gemma4.modeling_gemma4", "gemma4", "gemma4_text", "Gemma4"),
+        ("inkling2.modeling_inkling2", "inkling2", "inkling2_text", "Inkling2"),
+        ("inkling2_loop.modeling_inkling2_loop", "inkling2_loop", "inkling2_loop_text", "Inkling2Loop"),
+    ],
+    ids=["gemma4", "inkling2", "inkling2_loop"],
+)
+def test_a_fused_head_reaches_the_wrapper_and_the_text_class(modeling, wrapper, text, prefix):
     """Subprocess: the applier rebinds the upstream classes for the rest of the process. Both routes default to the
     fused loss, and both classes run the toolkit's forward, not upstream's."""
-    script = """
-from transformers.models.gemma4 import modeling_gemma4 as modeling
+    script = f"""
+from transformers.models.{modeling} import {prefix}ForCausalLM, {prefix}ForConditionalGeneration
 
 from halo.model_loading.liger import cross_entropy
 from halo.model_loading.liger.dispatch import apply_liger_kernel
 from tests.common.tiny_models import TINY_MOE_FAMILIES, TINY_MOE_VLM_FAMILIES, tiny_family_model
 
 failures = []
-for family in (TINY_MOE_VLM_FAMILIES["gemma4"], TINY_MOE_FAMILIES["gemma4_text"]):
+for family in (TINY_MOE_VLM_FAMILIES["{wrapper}"], TINY_MOE_FAMILIES["{text}"]):
     config = tiny_family_model(family).config
     applied = apply_liger_kernel(config, None)
     if not applied["fused_linear_cross_entropy"] or applied["cross_entropy"]:
-        failures.append(f"{config.model_type} flags {applied}")
-for cls in (modeling.Gemma4ForConditionalGeneration, modeling.Gemma4ForCausalLM):
+        failures.append(f"{{config.model_type}} flags {{applied}}")
+for cls in ({prefix}ForConditionalGeneration, {prefix}ForCausalLM):
     if cls.forward.__module__ != cross_entropy.__name__:
-        failures.append(f"{cls.__name__} runs {cls.forward.__module__}.{cls.forward.__qualname__}")
+        failures.append(f"{{cls.__name__}} runs {{cls.forward.__module__}}.{{cls.forward.__qualname__}}")
 print("FAILURES:" + "|".join(failures))
 """
     failures = probe_findings(script, "FAILURES:")
