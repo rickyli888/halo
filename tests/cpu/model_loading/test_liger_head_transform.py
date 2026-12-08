@@ -14,6 +14,10 @@ from transformers import (
     Gemma4ForCausalLM,
     Gemma4ForConditionalGeneration,
     Gemma4TextConfig,
+    Inkling2ForCausalLM,
+    Inkling2LoopConfig,
+    Inkling2LoopForConditionalGeneration,
+    Inkling2TextConfig,
     NemotronHConfig,
     NemotronHForCausalLM,
 )
@@ -24,9 +28,11 @@ from transformers.models.glm4_moe_lite import Glm4MoeLiteConfig, Glm4MoeLiteForC
 from halo.model_loading.liger import cross_entropy
 from halo.model_loading.liger.family_specs import LIGER_FAMILY_SPECS
 from halo.model_loading.liger.fused_modules import apply_fused_modules_to_model
+from halo.models.families.inkling2 import apply_inkling2_patches
 from halo.models.families.nemotron_h import apply_nemotron_h_patches
 from halo.models.head_transform import HeadTransform
 from halo.models.introspection.config_access import text_config
+from tests.common.inkling2 import TINY_INKLING2_LOOP_TEXT, TINY_INKLING2_TEXT, TINY_INKLING2_VISION
 from tests.common.models import (
     TINY_ALTERNATING_SLIDING_CONFIG,
     TINY_COHERE2_MOE_CONFIG,
@@ -50,6 +56,15 @@ def _gemma4_wrapper_config(**text_overrides) -> Gemma4Config:
     )
 
 
+def _inkling2_loop_wrapper_config(**text_overrides) -> Inkling2LoopConfig:
+    return Inkling2LoopConfig(
+        text_config={**TINY_INKLING2_LOOP_TEXT, **INKLING2_FULL_HEAD, **text_overrides},
+        vision_config=dict(TINY_INKLING2_VISION),
+    )
+
+
+# The batch draws labels from the whole vocabulary, so the head keeps every row.
+INKLING2_FULL_HEAD = {"unpadded_vocab_size": TINY_INKLING2_TEXT["vocab_size"]}
 FAMILIES = {
     "cohere2": (Cohere2Config, Cohere2ForCausalLM, TINY_ALTERNATING_SLIDING_CONFIG),
     "cohere2_moe": (Cohere2MoeConfig, Cohere2MoeForCausalLM, TINY_COHERE2_MOE_CONFIG),
@@ -57,6 +72,8 @@ FAMILIES = {
     "nemotron_h": (NemotronHConfig, NemotronHForCausalLM, TINY_NEMOTRON_H_CONFIG),
     "gemma4_text": (Gemma4TextConfig, Gemma4ForCausalLM, TINY_GEMMA4_MOE_CONFIG),
     "gemma4": (_gemma4_wrapper_config, Gemma4ForConditionalGeneration, {}),
+    "inkling2_text": (Inkling2TextConfig, Inkling2ForCausalLM, {**TINY_INKLING2_TEXT, **INKLING2_FULL_HEAD}),
+    "inkling2_loop": (_inkling2_loop_wrapper_config, Inkling2LoopForConditionalGeneration, {}),
 }
 # The spec claiming each family, which a wrapper resolves through its text tower.
 SPEC_MODEL_TYPES = {"gemma4": "gemma4_text"}
@@ -115,7 +132,7 @@ def _loss_and_head_grad(model, forward, **inputs):
     return outputs, model.lm_head.weight.grad.clone()
 
 
-@pytest.mark.parametrize("family", ["gemma4_text", "gemma4"], ids=["text_class", "multimodal_wrapper"])
+@pytest.mark.parametrize("family", ["gemma4_text", "gemma4", "inkling2_text", "inkling2_loop"])
 def test_fused_loss_trains_the_softcap(family, monkeypatch):
     """The wrapper reads the cap off its text sub-config, as its own forward does."""
     model = _tiny_fused_model(family, monkeypatch, final_logit_softcapping=SOFTCAP)
@@ -128,8 +145,9 @@ def test_fused_loss_trains_the_softcap(family, monkeypatch):
     torch.testing.assert_close(fused.loss, native.loss)
     torch.testing.assert_close(fused_grad, native_grad)
 
-    # Anti-vacuity: the cap moves the loss at this scale.
-    text_config(model.config).final_logit_softcapping = None
+    # Anti-vacuity: the cap moves the loss at this scale. Inkling 2's config takes only a float, so a cap far past the
+    # logits stands for none.
+    text_config(model.config).final_logit_softcapping = 1e4
     uncapped, _ = _loss_and_head_grad(model, model, input_ids=input_ids, labels=labels)
     assert not torch.allclose(uncapped.loss, native.loss)
 
@@ -140,7 +158,9 @@ def test_fused_loss_scores_only_the_kept_vocabulary_under_the_softcap(monkeypatc
     kept = model.config.vocab_size // 2
     transform = HeadTransform(softcap=SOFTCAP, vocab_size=kept)
     monkeypatch.setattr(
-        cross_entropy, "resolve_head_transform_spec", lambda model_class: types.SimpleNamespace(transform=lambda c: transform)
+        cross_entropy,
+        "resolve_head_transform_spec",
+        lambda model_class: types.SimpleNamespace(transform=lambda c: transform),
     )
     input_ids, labels = _batch(model)
     labels = torch.where(labels == -100, labels, labels % kept)
@@ -182,6 +202,21 @@ def test_nemotrons_unfused_logits_stay_in_the_dtype_its_head_returns(monkeypatch
     assert native.logits.dtype == unfused.logits.dtype == torch.float32
     assert torch.equal(unfused.logits, native.logits)
     assert uncast.logits.dtype == torch.bfloat16, "the cast is not what keeps them in fp32"
+
+
+def test_inklings_unfused_logits_are_its_heads_in_bf16(monkeypatch):
+    """Its head casts the logits to fp32 before the softcap, which in bf16 would round."""
+    apply_inkling2_patches()
+    model = _tiny_fused_model("inkling2_loop", monkeypatch, final_logit_softcapping=SOFTCAP).to(torch.bfloat16).eval()
+    input_ids, _ = _batch(model)
+    with torch.no_grad():
+        native = type(model).forward(model, input_ids=input_ids)
+        unfused = model(input_ids=input_ids)
+        model.forward = types.MethodType(cross_entropy.build_lce_forward(), model)
+        uncast = model(input_ids=input_ids)
+    assert native.logits.dtype == unfused.logits.dtype == torch.float32
+    assert torch.equal(unfused.logits, native.logits)
+    assert not torch.equal(uncast.logits.float(), native.logits), "the cast order is not what matches the head"
 
 
 if __name__ == "__main__":

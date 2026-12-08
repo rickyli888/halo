@@ -352,7 +352,7 @@ def _declared_head_attributes(spec, head_class_name: str) -> set[str]:
     if hasattr(config, "final_logit_softcapping"):
         config.final_logit_softcapping = 30.0
     transform = resolve_head_transform_spec(head_class).transform(config)
-    declared = {"logit_scale": transform.logit_scale, "tanh": transform.softcap}
+    declared = {"logit_scale": transform.logit_scale, "tanh": transform.softcap, "logit_softcap": transform.softcap}
     return {attribute for attribute, value in declared.items() if value is not None}
 
 
@@ -439,6 +439,7 @@ import inspect, sys, torch
 from transformers import AutoModelForCausalLM
 from transformers.models.auto.configuration_auto import CONFIG_MAPPING
 
+from tests.common.inkling2 import TINY_INKLING2_LOOP_TEXT, TINY_INKLING2_TEXT
 from tests.common.liger_appliers import liger_applier
 from tests.common.models import (
     TINY_COHERE2_MOE_CONFIG,
@@ -448,10 +449,14 @@ from tests.common.models import (
     TINY_QWEN4_EXP_CONFIG,
 )
 
+# Inkling 2's head is cut to the vocabulary the inputs draw from.
+inkling2_head = {"unpadded_vocab_size": TINY_INKLING2_TEXT["vocab_size"], "final_logit_softcapping": 0.05}
 failures = []
 for model_type, tiny in (
     ("cohere2_moe", TINY_COHERE2_MOE_CONFIG),
     ("gemma4_text", {**TINY_GEMMA4_MOE_CONFIG, "final_logit_softcapping": 0.05}),
+    ("inkling2_text", {**TINY_INKLING2_TEXT, **inkling2_head}),
+    ("inkling2_loop_text", {**TINY_INKLING2_LOOP_TEXT, **inkling2_head}),
     ("glm4_moe_lite", TINY_GLM4_MOE_LITE_CONFIG),
     ("nemotron_h", TINY_NEMOTRON_H_CONFIG),
     ("qwen4_exp_text", TINY_QWEN4_EXP_CONFIG),
