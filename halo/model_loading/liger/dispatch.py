@@ -288,7 +288,8 @@ def _build_liger_config(
     wrapper_head: bool,
 ) -> dict:
     """The flags ``apply_fn`` is called with: defaults under the user's overrides, no fused loss under a wrapper's own
-    head, CE yielding to a requested FLCE, the applier's default-off flags kept off, unaccepted keys dropped."""
+    head, a defaulted loss kernel yielding to the other one set explicitly, the applier's default-off flags kept off,
+    unaccepted keys dropped."""
     signature_params = inspect.signature(apply_fn).parameters
     valid_params = set(signature_params.keys())
 
@@ -306,6 +307,12 @@ def _build_liger_config(
         flce_requested = False
         # A family's FLCE default gave up CE for a head this model never runs, and CE does reach the wrapper's.
         config["cross_entropy"] = user_overrides.get("cross_entropy", True)
+
+    # A family defaulting to FLCE yields it to an explicit CE, and one turning FLCE off keeps a loss kernel: CE.
+    if user_overrides.get("cross_entropy") and "fused_linear_cross_entropy" not in user_overrides:
+        config["fused_linear_cross_entropy"] = False
+    if user_overrides.get("fused_linear_cross_entropy") is False and "cross_entropy" not in user_overrides:
+        config["cross_entropy"] = True
 
     # CE and FLCE are mutually exclusive (FLCE fuses the lm_head projection into the loss) and every
     # applier asserts on the pair. Only CE is a toolkit default, so the default yields to explicit FLCE.

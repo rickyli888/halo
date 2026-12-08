@@ -61,6 +61,18 @@ class _SwigluOffApplier(_RecordingApplier):
         super().__call__(rope, cross_entropy, fused_linear_cross_entropy, rms_norm, swiglu)
 
 
+class _RecordingSpecApplier(LigerApplier):
+    """A family spec's applier that records each call's flags instead of patching."""
+
+    def __init__(self, spec):
+        super().__init__(spec)
+        self.calls: list[dict] = []
+
+    def __call__(self, **kwargs):
+        self.calls.append(kwargs)
+        return []
+
+
 def _stub_qwen3_moe_applier(monkeypatch):
     """Both registries resolve Qwen3 MoE; stubbing only upstream's entry would rebind the HF module classes for the
     session."""
@@ -353,6 +365,25 @@ def test_explicit_cross_entropy_false_with_flce_still_applies(monkeypatch):
     assert applier.calls == [applied]
 
 
+@pytest.mark.parametrize(
+    ("requested", "expected"),
+    [
+        ({"cross_entropy": True}, {"cross_entropy": True, "fused_linear_cross_entropy": False}),
+        ({"fused_linear_cross_entropy": False}, {"cross_entropy": True, "fused_linear_cross_entropy": False}),
+    ],
+    ids=["cross_entropy_on", "fused_loss_off"],
+)
+def test_one_explicit_loss_flag_settles_a_fused_loss_default(monkeypatch, requested, expected):
+    """A family defaulting to the fused loss takes an explicit CE alone, where the applier would refuse the pair, and
+    keeps CE where the fused loss is turned off, where torch's CE would score the full logits plane."""
+    applier = _RecordingSpecApplier(dispatch._TOOLKIT_LIGER_APPLIERS["inkling2_loop_text"].spec)
+    monkeypatch.setitem(dispatch._TOOLKIT_LIGER_APPLIERS, "inkling2_loop_text", applier)
+    config = tiny_family_model(TINY_MOE_FAMILIES["inkling2_loop_text"]).config
+    applied = dispatch.apply_liger_kernel(config, requested)
+    assert {key: applied[key] for key in expected} == expected
+    assert applier.calls == [applied]
+
+
 def test_cp_off_leaves_the_family_default_alone(monkeypatch):
     """Anti-vacuity: cp_size=1 must keep FLCE, or the test above passes on a constant."""
     applier = _RecordingApplier()
@@ -462,9 +493,9 @@ def test_an_export_carries_no_run_scoped_halo_keys(monkeypatch, tmp_path, family
 
 
 def test_the_large_vocab_families_still_default_to_flce(subtests):
-    """Losing the default silently puts GLM-4.7-Flash, DeepSeek-V4 and Zaya back on the full ``[seq, vocab]`` logits
-    plane."""
-    for model_type in ["deepseek_v4", "glm4_moe_lite", "zaya"]:
+    """Losing the default silently puts GLM-4.7-Flash, DeepSeek-V4, Zaya and Inkling 2 back on the full ``[seq,
+    vocab]`` logits plane."""
+    for model_type in ["deepseek_v4", "glm4_moe_lite", "zaya", "inkling2_text", "inkling2", "inkling2_loop"]:
         with subtests.test(model_type):
             defaults = dispatch._PER_MODEL_DEFAULTS[model_type]
             assert defaults == {"cross_entropy": False, "fused_linear_cross_entropy": True}
