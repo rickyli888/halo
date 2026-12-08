@@ -30,6 +30,8 @@ def _use_small_tiles() -> None:
     """Two column slices, tiles that leave tails, and 16-token backward chunks, the last starting past key 0."""
     small = wide_head_attention.LaunchConfig(block_m=16, block_n=16, splits=2, warps=4, stages=1)
     wide_head_attention.launch_config = lambda device: small
+    # The interpreter runs the kernels on CPU tensors, which the CUDA predicate refuses.
+    wide_head_attention.supports_wide_head_attention = lambda query, key, value: True
     wide_head_attention._CHUNK_ALIGNMENT = 16
     wide_head_attention.BACKWARD_SCORE_BUDGET_BYTES = 16 * len(_PACKINGS) * _HEADS * 40 * 12
 

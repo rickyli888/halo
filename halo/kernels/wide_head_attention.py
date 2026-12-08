@@ -47,9 +47,17 @@ def launch_config(device: torch.device) -> LaunchConfig:
     return LAUNCH_CONFIGS.get(torch.cuda.get_device_capability(device)[0], DEFAULT_LAUNCH_CONFIG)
 
 
+def _fits_shared_memory(device: torch.device, head_dim: int, element_bytes: int) -> bool:
+    """The forward's query tile and each pipeline stage's key tile and value slice, against the block's limit (99 KiB
+    on compute capability 12.x holds none of them at width 512)."""
+    config = launch_config(device)
+    tiles = config.block_m * head_dim + config.stages * config.block_n * (head_dim + head_dim // config.splits)
+    return tiles * element_bytes <= torch.cuda.get_device_properties(device).shared_memory_per_block_optin
+
+
 def supports_wide_head_attention(query: torch.Tensor, key: torch.Tensor, value: torch.Tensor) -> bool:
-    """CUDA self-attention in 16 bits, query/key and value of one power-of-two width, query heads in whole groups over
-    the K/V heads."""
+    """CUDA self-attention in 16 bits, query/key and value of one power-of-two width whose tiles fit the GPU's shared
+    memory, query heads in whole groups over the K/V heads."""
     head_dim = query.shape[-1]
     return (
         query.is_cuda
@@ -61,6 +69,7 @@ def supports_wide_head_attention(query: torch.Tensor, key: torch.Tensor, value: 
         and query.shape[-2] == key.shape[-2] == value.shape[-2]
         and key.shape[1] == value.shape[1]
         and query.shape[1] % key.shape[1] == 0
+        and _fits_shared_memory(query.device, head_dim, query.element_size())
     )
 
 
@@ -224,12 +233,14 @@ def wide_head_attention(
 def warm_wide_head_attention(
     heads: int, kv_heads: int, head_dim: int, scale: float, *, dtype: torch.dtype, device: torch.device
 ) -> None:
-    """Compile the forward and the backward's kernel for one call geometry; lengths and positions are runtime
-    arguments, so no later row compiles another."""
+    """Compile the forward and the backward's kernel for one call geometry the kernel supports; lengths and positions
+    are runtime arguments, so no later row compiles another."""
     seq = 3
     query = torch.zeros(1, heads, seq, head_dim, dtype=dtype, device=device, requires_grad=True)
     key, value = (
         torch.zeros(1, kv_heads, seq, head_dim, dtype=dtype, device=device, requires_grad=True) for _ in "kv"
     )
+    if not supports_wide_head_attention(query, key, value):
+        return
     starts = torch.zeros(1, seq, dtype=torch.int32, device=device)
     wide_head_attention(query, key, value, starts, scale).sum().backward()
