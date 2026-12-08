@@ -86,6 +86,15 @@ def test_each_convolution_runs_the_kernel_with_its_taps_and_divisor(kernel_calls
     assert dynamic_args[4] == math.sqrt(2 * KERNEL + 1)
 
 
+def test_a_document_index_runs_upstreams_convolutions(kernel_calls):
+    """Upstream keeps documents apart on ``seq_idx``, which the kernels do not read."""
+    seq_idx = torch.zeros(1, 5, dtype=torch.int32)
+    _frozen(loop.Inkling2LoopShortConvolution(CHANNELS, KERNEL, 0, 0))(_states(1, 5, CHANNELS), seq_idx=seq_idx)
+    dynamic = _frozen(loop.Inkling2LoopDynamicShortConvolution(CHANNELS, 12, HEADS, KERNEL, 0, 0))
+    dynamic(_states(1, 5, CHANNELS), torch.randn(1, 5, 12), seq_idx=seq_idx)
+    assert kernel_calls == []
+
+
 @pytest.mark.parametrize("off", ["knob", "trained"])
 def test_the_knob_off_or_a_trained_parameter_runs_upstream(kernel_calls, monkeypatch, off):
     if off == "knob":
