@@ -1,16 +1,18 @@
 """Inkling 2's block attention residual patch: upstream's residual's outputs and input gradients under the eager
-attention, from one block state to the full stack and for one and three queries, as plain matmuls;
-``apply_inkling2_patches`` installs it."""
+attention, from one block state to the full stack and for one and three queries, as plain matmuls off CUDA; the
+unweighted norm on torch's fused kernel; ``apply_inkling2_patches`` installs both."""
 
 from types import SimpleNamespace
 
 import pytest
 import torch
-from transformers.models.inkling2.modeling_inkling2 import Inkling2BlockAttentionResidual
+from transformers.models.inkling2.modeling_inkling2 import Inkling2BlockAttentionResidual, Inkling2UnweightedRMSNorm
 
 from halo.models.families.inkling2 import (
     UPSTREAM_BLOCK_ATTENTION_RESIDUAL_FORWARD,
+    UPSTREAM_UNWEIGHTED_RMS_NORM_FORWARD,
     _block_attention_residual_forward,
+    _unweighted_rms_norm_forward,
     apply_inkling2_patches,
 )
 
@@ -43,9 +45,28 @@ def test_the_patch_is_the_upstream_residual(num_queries, blocks):
         torch.testing.assert_close(got, want, rtol=1e-5, atol=1e-6)
 
 
-def test_apply_installs_the_residual_patch():
+@pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16], ids=["fp32", "bf16"])
+def test_the_unweighted_norm_is_upstreams(dtype):
+    """Both normalize in fp32 and round once to the input dtype; the input gradient arrives in that dtype too."""
+    torch.manual_seed(0)
+    norm = Inkling2UnweightedRMSNorm(eps=1e-6)
+    x = (3 * torch.randn(2, 7, HIDDEN)).to(dtype)
+    probe = torch.linspace(-1.0, 1.0, HIDDEN)
+    results = []
+    for forward in (UPSTREAM_UNWEIGHTED_RMS_NORM_FORWARD, _unweighted_rms_norm_forward):
+        leaf = x.clone().requires_grad_()
+        out = forward(norm, leaf)
+        (out.float() * probe).sum().backward()
+        results.append((out.detach(), leaf.grad))
+    for got, want in zip(*results, strict=True):
+        assert got.dtype == want.dtype == dtype
+        torch.testing.assert_close(got, want)
+
+
+def test_apply_installs_the_residual_and_norm_patches():
     apply_inkling2_patches()
     assert Inkling2BlockAttentionResidual.forward is _block_attention_residual_forward
+    assert Inkling2UnweightedRMSNorm.forward is _unweighted_rms_norm_forward
 
 
 if __name__ == "__main__":
