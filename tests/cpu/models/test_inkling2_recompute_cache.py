@@ -147,7 +147,7 @@ def test_a_layer_runs_unchecked_only_once_its_length_is_learned_and_fits():
     hidden = SimpleNamespace(shape=torch.Size([2, 3, 8]), device=CUDA)
     with mock.patch.object(families_inkling2, "fits_device_memory", return_value=True) as fits:
         assert not families_inkling2._runs_unchecked(layer, (hidden,), None)
-        layer.__dict__[families_inkling2._KEPT_BYTES_ATTR] = {6: 1000, 7: 1}
+        layer.__dict__[families_inkling2._UNCHECKED_BYTES_ATTR] = {6: 1000, 7: 1}
         assert families_inkling2._runs_unchecked(layer, (hidden,), None)
     reserve = families_inkling2._UNCHECKED_RESERVE_SHARE * inkling2_backward_reserve(6, 8)
     assert fits.call_args.args == (CUDA, 1000 + int(reserve))
@@ -156,7 +156,7 @@ def test_a_layer_runs_unchecked_only_once_its_length_is_learned_and_fits():
 def test_a_planned_call_keeps_its_decision_and_each_pass_of_a_forward_takes_its_own():
     """A CUDA graph replays the calls its capture ran, so a later step's free memory changes no decision."""
     layer = nn.Module()
-    layer.__dict__[families_inkling2._KEPT_BYTES_ATTR] = {6: 1000}
+    layer.__dict__[families_inkling2._UNCHECKED_BYTES_ATTR] = {6: 1000}
     hidden = SimpleNamespace(shape=torch.Size([2, 3, 8]), device=CUDA)
 
     def forward(passes: int) -> list[bool]:
