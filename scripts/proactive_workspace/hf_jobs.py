@@ -82,10 +82,10 @@ def build_command(step: str, eval_args: Sequence[str]) -> str:
             "--out $OUT/eval.json --transcripts 2>&1 | tee $OUT/eval.log"
         )
     if step == "train":
-        # The run writes to local disk; EXPORT_MODEL=1 copies the last checkpoint's merged model (its root files) and
+        # The run writes to local disk; EXPORT_MODEL=1 uploads the last checkpoint's merged model (its root files) and
         # unmerged adapter to the bucket, where the vllm step serves it from: the trainer writes no save of its own
-        # after the last step. A job reads a private Hub dataset only through a mount, so DATASET_DIR points a copy
-        # of the recipe at the mounted one.
+        # after the last step, and the bucket mount loses large writes the job ends before flushing. A job reads a
+        # private Hub dataset only through a mount, so DATASET_DIR points a copy of the recipe at the mounted one.
         recipe, _, overrides = eval_args.partition(" ")
         return PREAMBLE + (
             f"recipe={recipe}; "
@@ -93,9 +93,10 @@ def build_command(step: str, eval_args: Sequence[str]) -> str:
             "recipe=$D/recipe.yaml; fi; "
             f"python {SELF_DISTILL_SCRIPT} $recipe {overrides} --output_dir=$D/checkpoint 2>&1 | tee $OUT/train.log; "
             'if [ "${EXPORT_MODEL:-0}" = 1 ]; then '
-            "last=$(ls -d $D/checkpoint/checkpoint-* | sort -t- -k2 -n | tail -1); mkdir -p $OUT/model && "
-            "find $last -maxdepth 1 -type f ! -name 'optimizer*' ! -name 'scheduler*' ! -name 'rng_state*' "
-            "-exec cp {} $OUT/model/ \\; && cp -r $last/resume_adapter $OUT/adapter && ls -la $OUT/model $OUT/adapter; fi"
+            "last=$(ls -d $D/checkpoint/checkpoint-* | sort -t- -k2 -n | tail -1); "
+            "hf buckets sync $last $OUT_URI/model --exclude 'optimizer*' --exclude 'scheduler*' "
+            "--exclude 'rng_state*' --exclude 'resume_adapter/*' && "
+            "hf buckets sync $last/resume_adapter $OUT_URI/adapter && hf buckets ls ${OUT_URI#hf://buckets/}/model; fi"
         )
     raise ValueError(f"unknown step {step!r}; pick one of {', '.join(FLAVORS)}")
 
@@ -119,6 +120,7 @@ def build_job(
         "--timeout", timeout,
         "--secrets", "HF_TOKEN",
         "-e", f"OUT={OUTPUTS}/ft-gpt-oss/{run}",
+        "-e", f"OUT_URI=hf://buckets/{bucket}/ft-gpt-oss/{run}",
         "-e", f"PYTHONPATH={CHECKOUT}",
         "-e", "PYTHONUNBUFFERED=1",
         "-e", "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True",
