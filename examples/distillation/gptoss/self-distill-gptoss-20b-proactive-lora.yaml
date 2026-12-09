@@ -5,8 +5,7 @@
 # Launch: python scripts/training/distillation/self_distill.py <this config>
 
 model_name_or_path: unsloth/gpt-oss-20b-BF16
-model_init_kwargs:
-  router_aux_loss_coef: 0.001   # the hub config ships 0.9, which would dominate the loss
+moe_balancing: none   # the self-distill loss never reads the router aux loss, and the LoRA leaves the router frozen
 dataset: rickyli888/ft-gpt-oss-proactive-selfdistill
 conversation_field: messages
 tools_field: tools
