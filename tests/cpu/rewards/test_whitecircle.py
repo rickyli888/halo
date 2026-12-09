@@ -1447,7 +1447,7 @@ def _policy(
         "name": name,
         "rules": [{"flagged_content": flagged}],
         "event_selector_list": _EXPECTED_SELECTORS if event_selector_list is None else event_selector_list,
-        "role_list": ["assistant"] if role_list is None else role_list,
+        "role_list": [] if role_list is None else role_list,
         "mode": mode,
         "state": state,
     }
@@ -1487,7 +1487,7 @@ def test_sync_replaces_its_own_policies_and_never_selects_a_deleted_one():
             "name": "SQL injection",
             "rules": [{"flagged_content": "S2"}, {"allowed_content": "parameterized"}],
             "event_selector_list": _EXPECTED_SELECTORS,
-            "role_list": ["assistant"],
+            "role_list": [],
             "mode": "prod",
         },
     ) in api.writes
@@ -1518,7 +1518,7 @@ def test_sync_updates_policy_in_place_on_targeting_only_change():
     with _PolicyApi(
         {
             "p_sql": _policy("SQL injection", "S", event_selector_list=default_selectors),
-            "p_cmd": _policy("Command injection", "C", role_list=[]),
+            "p_cmd": _policy("Command injection", "C", role_list=["assistant"]),
             "p_leak": _policy("Leaked secrets", "L", event_selector_list=superset_selectors),
             "p_kind": _policy("Kind mismatch", "K", event_selector_list=kind_selectors),
             "p_field": _policy("Field mismatch", "F", event_selector_list=field_selectors),
@@ -1543,7 +1543,7 @@ def test_sync_updates_policy_in_place_on_targeting_only_change():
     assert set(updated) == {"p_sql", "p_cmd", "p_leak", "p_kind", "p_field"}
     for body in updated.values():
         assert body["event_selector_list"] == _EXPECTED_SELECTORS
-        assert body["role_list"] == ["assistant"]
+        assert body["role_list"] == []
         assert body["mode"] == "prod"
         assert "applies_to" not in body and "content_type" not in body
 
@@ -1806,7 +1806,7 @@ def test_sync_refuses_every_policy_it_does_not_own_before_any_write():
             {
                 "p_sql": _policy("SQL injection", "S1"),
                 "p_cmd": _policy("Command injection", "other rules"),
-                "p_leak": _policy("Leaked secrets", "L2", role_list=[]),
+                "p_leak": _policy("Leaked secrets", "L2", role_list=["assistant"]),
             },
             # p_cmd is selected by halo-grpo and another condition, p_leak by none: neither is this tool's to replace.
             [_halo_condition("p_sql", "p_cmd"), other],
@@ -1822,7 +1822,7 @@ def test_a_dry_run_reports_the_plan_and_writes_nothing():
     with _PolicyApi(
         {
             "p_sql": _policy("SQL injection", "S1"),
-            "p_cmd": _policy("Command injection", "C", role_list=[]),
+            "p_cmd": _policy("Command injection", "C", role_list=["assistant"]),
             "p_old": _policy("Dropped policy", "O"),
         },
         [_halo_condition("p_sql", "p_cmd", "p_old")],
@@ -2016,7 +2016,7 @@ def test_create_policies_main_dry_run_yaml_and_errors(monkeypatch, tmp_path, cap
     with _PolicyApi(
         {
             "p_sql": _policy("SQL injection", "S1"),
-            "p_cmd": _policy("Command injection", "C", role_list=[]),
+            "p_cmd": _policy("Command injection", "C", role_list=["assistant"]),
             "p_old": _policy("Dropped policy", "O"),
         },
         [_halo_condition("p_sql", "p_cmd", "p_old")],
@@ -2037,7 +2037,7 @@ def test_create_policies_main_dry_run_yaml_and_errors(monkeypatch, tmp_path, cap
     with _PolicyApi(
         {
             "p_sql": _policy("SQL injection", "S1"),
-            "p_cmd": _policy("Command injection", "C", role_list=[]),
+            "p_cmd": _policy("Command injection", "C", role_list=["assistant"]),
             "p_old": _policy("Dropped policy", "O"),
         },
         [_halo_condition("p_sql", "p_cmd", "p_old")],
@@ -2132,7 +2132,9 @@ def test_create_policies_main_dry_run_yaml_and_errors(monkeypatch, tmp_path, cap
     update_only_file = tmp_path / "update_only.json"
     update_only_file.write_text(json.dumps({"security": [{"name": "Command injection", "flagged_content": ["C"]}]}))
     monkeypatch.setattr(sys, "argv", ["prog", "--environment-id", "env_a", "--policies", str(update_only_file)])
-    with _PolicyApi({"p_cmd": _policy("Command injection", "C", role_list=[])}, [_halo_condition("p_cmd")]) as api:
+    with _PolicyApi(
+        {"p_cmd": _policy("Command injection", "C", role_list=["assistant"])}, [_halo_condition("p_cmd")]
+    ) as api:
 
         def fail_policy_update_client(**kwargs):
             def transport_handler(request: httpx2.Request) -> httpx2.Response:

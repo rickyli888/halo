@@ -36,6 +36,9 @@ if TYPE_CHECKING:
     from whitecircle.types import Condition, Policy
 
 CONDITION_NAME = "halo-grpo"
+# White Circle selects a tool event only for a policy whose role list is empty: under ["assistant"] every tool call
+# goes unjudged. The scorer still counts only the completion's own verdicts, so the prompt and tool outputs cost checks.
+POLICY_ROLES: tuple[str, ...] = ()
 _POLICY_KEYS = frozenset({"name", "flagged_content", "allowed_content"})
 _CHECKLIST_KEYS = frozenset({"checklist", "allowed_content", "items"})
 
@@ -115,7 +118,7 @@ def plan_sync(
         rules_match = _rule_texts(current.rules) == _rule_texts(_rules(spec))
         targeting_match = (
             _selector_keys(current.event_selector_list) == expected_selectors
-            and list(current.role_list) == ["assistant"]
+            and list(current.role_list) == list(POLICY_ROLES)
             and current.mode == "prod"
         )
         if rules_match and targeting_match and current.state == "active":
@@ -331,18 +334,17 @@ def _apply_sync(
         client.policies.update(
             policy_id,
             event_selector_list=_event_selectors(),
-            role_list=["assistant"],
+            role_list=list(POLICY_ROLES),
             mode="prod",
         )
     ids = {**plan.reused, **plan.updated}
     for spec in specs:
         if spec["name"] not in ids:
-            # Assistant output only; the scorer marks assistant tool calls with role="assistant".
             created = client.policies.create(
                 name=spec["name"],
                 rules=_rules(spec),
                 event_selector_list=_event_selectors(),
-                role_list=["assistant"],
+                role_list=list(POLICY_ROLES),
                 mode="prod",
             )
             ids[spec["name"]] = created.id
