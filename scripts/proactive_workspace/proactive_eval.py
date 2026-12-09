@@ -262,6 +262,8 @@ class OpenAIBackend:
         self.extra_body = extra_body or {}
         self.reasoning_field = reasoning_field
         self.served_by: Counter[str] = Counter()
+        # Per general-panel item: why the reply ended and the tail of its reasoning, for reading a failed item.
+        self.panel_endings: dict[str, dict[str, Any]] = {}
 
     def _messages(self, episode: Episode) -> list[dict[str, Any]]:
         if self.reasoning_field == "content":
@@ -330,7 +332,14 @@ class OpenAIBackend:
         """Each general-panel item's first tool call (name, arguments) and reply text."""
 
         def answer(item: Mapping[str, Any]) -> tuple[str | None, dict[str, Any] | None, str | None]:
-            message = self.complete(item["messages"], item["tools"], sampling, seed)["choices"][0]["message"]
+            choice = self.complete(item["messages"], item["tools"], sampling, seed)["choices"][0]
+            message = choice["message"]
+            reasoning = message.get("reasoning_content") or message.get("reasoning") or ""
+            self.panel_endings[item["id"]] = {
+                "finish_reason": choice.get("finish_reason"),
+                "reasoning_chars": len(reasoning),
+                "reasoning_tail": reasoning[-400:],
+            }
             calls = message.get("tool_calls") or []
             if not calls:
                 return None, None, message.get("content")
@@ -499,6 +508,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             raise SystemExit("--general_panel needs --backend openai")
         panel = load_panel(args.general_panel)
         report["general_panel"] = run_panel(panel, lambda items: backend.complete_panel(items, sampling, seeds[0]))
+        report["general_panel"]["endings"] = backend.panel_endings
         print(json.dumps({k: report["general_panel"][k] for k in ("items", "accuracy", "accuracy_by_kind")}))
     if isinstance(backend, OpenAIBackend):
         report["served_by"] = dict(backend.served_by)
