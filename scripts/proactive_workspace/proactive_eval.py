@@ -14,10 +14,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import time
 import urllib.request
+from collections import Counter
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -211,29 +213,55 @@ class HFBackend:
 
 
 class OpenAIBackend:
-    """An OpenAI-compatible chat server that parses gpt-oss tool calls itself (vLLM with gpt_oss_text)."""
+    """An OpenAI-compatible chat server that parses gpt-oss tool calls itself: vLLM with gpt_oss_text, or a hosted API
+    such as OpenRouter (``api_key`` as a bearer token, ``extra_body`` for provider routing and reasoning effort).
+    ``reasoning_field`` names where an earlier turn's analysis goes back: ``content``, which Halo's harmony template
+    renders as the analysis channel, or ``reasoning``, which native harmony servers read."""
 
-    def __init__(self, base_url: str, model: str, *, concurrency: int) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        model: str,
+        *,
+        concurrency: int,
+        api_key: str | None = None,
+        extra_body: dict[str, Any] | None = None,
+        reasoning_field: str = "content",
+    ) -> None:
         self.url = base_url.rstrip("/") + "/chat/completions"
         self.model = model
         self.concurrency = concurrency
+        self.headers = {"Content-Type": "application/json"}
+        if api_key:
+            self.headers["Authorization"] = f"Bearer {api_key}"
+        self.extra_body = extra_body or {}
+        self.reasoning_field = reasoning_field
+        self.served_by: Counter[str] = Counter()
+
+    def _messages(self, episode: Episode) -> list[dict[str, Any]]:
+        if self.reasoning_field == "content":
+            return episode.messages
+        return [
+            {**m, "content": None, self.reasoning_field: m["content"]} if m.get("tool_calls") else m
+            for m in episode.messages
+        ]
 
     def _request(self, episode: Episode, sampling: SamplingConfig, seed: int) -> tuple[AssistantTurn, int]:
         body = {
             "model": self.model,
-            "messages": episode.messages,
+            "messages": self._messages(episode),
             "tools": episode.tools,
             "temperature": sampling.temperature,
             "top_p": sampling.top_p,
             "max_tokens": sampling.max_new_tokens,
             "seed": seed,
             "chat_template_kwargs": {"reasoning_effort": sampling.reasoning_effort},
+            **self.extra_body,
         }
-        request = urllib.request.Request(
-            self.url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}
-        )
+        request = urllib.request.Request(self.url, data=json.dumps(body).encode(), headers=self.headers)
         with urllib.request.urlopen(request, timeout=600) as response:
             reply = json.loads(response.read())
+        self.served_by[str(reply.get("provider", "server"))] += 1
         message = reply["choices"][0]["message"]
         usage = reply.get("usage", {})
         tokens = usage.get("completion_tokens", 0)
@@ -329,6 +357,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--base_url", default="http://localhost:8000/v1")
     parser.add_argument("--concurrency", type=int, default=32)
+    parser.add_argument("--api_key_env", help="environment variable holding the openai backend's bearer key")
+    parser.add_argument("--extra_body", type=json.loads, default={}, help="JSON merged into each openai request")
+    parser.add_argument("--reasoning_field", choices=("content", "reasoning"), default="content")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--paired_with", type=Path, help="an earlier --out of the same items and seeds")
     parser.add_argument("--transcripts", action="store_true", help="also write each episode's messages")
@@ -358,7 +389,14 @@ def main(argv: Sequence[str] | None = None) -> None:
             device=args.device,
         )
     else:
-        backend = OpenAIBackend(args.base_url, args.model, concurrency=args.concurrency)
+        backend = OpenAIBackend(
+            args.base_url,
+            args.model,
+            concurrency=args.concurrency,
+            api_key=os.environ[args.api_key_env] if args.api_key_env else None,
+            extra_body=args.extra_body,
+            reasoning_field=args.reasoning_field,
+        )
     episodes = [
         Episode(materialize(item, seed), seed=seed, max_turns=args.max_turns, hint=args.hint)
         for seed in seeds
@@ -382,6 +420,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     if args.paired_with:
         report["comparison"] = compare_runs(json.loads(args.paired_with.read_text())["grades"], report["grades"])
+    if isinstance(backend, OpenAIBackend):
+        report["served_by"] = dict(backend.served_by)
     args.out.write_text(json.dumps(report, indent=1))
     if args.transcripts:
         with args.out.with_suffix(".transcripts.jsonl").open("w") as handle:

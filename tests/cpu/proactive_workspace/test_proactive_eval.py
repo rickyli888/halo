@@ -3,6 +3,7 @@
 from scripts.proactive_workspace.episode import AssistantTurn, Episode
 from scripts.proactive_workspace.proactive_eval import (
     HFBackend,
+    OpenAIBackend,
     SamplingConfig,
     build_report,
     load_items,
@@ -66,3 +67,15 @@ def test_take_spread_covers_every_label():
     items = load_items("generate:eval:150:0")
     spread = take_spread(items, len(LABELS))
     assert {item["label"] for item in spread} == set(LABELS)
+
+
+def test_openai_backend_sends_earlier_analysis_where_the_server_reads_it():
+    episode = Episode(materialize(load_items("generate:eval:7:0")[0], 0), seed=0)
+    episode.apply(
+        AssistantTurn(analysis="Check the day.", tool_name="list_todos", tool_args={}, final=None, completion_tokens=1)
+    )
+    native = OpenAIBackend("http://x/v1", "m", concurrency=1, reasoning_field="reasoning")._messages(episode)
+    halo = OpenAIBackend("http://x/v1", "m", concurrency=1)._messages(episode)
+    call = next(m for m in native if m.get("tool_calls"))
+    assert (call["content"], call["reasoning"]) == (None, "Check the day.")
+    assert next(m for m in halo if m.get("tool_calls"))["content"] == "Check the day."

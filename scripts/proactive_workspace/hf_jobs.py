@@ -25,7 +25,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HALO_IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
-VLLM_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.32.0"
+VLLM_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0"
 CHECKOUT = "/ft"
 OUTPUTS = "/outputs"
 EVAL_SCRIPT = "scripts/proactive_workspace/proactive_eval.py"
