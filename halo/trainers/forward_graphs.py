@@ -13,7 +13,7 @@ import torch.nn as nn
 from torch.utils._pytree import tree_flatten, tree_unflatten
 
 from halo.env import env_flag
-from halo.models.introspection.module_tree import hidden_state_backbone
+from halo.models.introspection.module_tree import CAPTURABLE_BACKBONE_ATTR, hidden_state_backbone
 from halo.runtime.ranks import is_multi_rank_run
 
 logger = logging.getLogger(__name__)
@@ -241,9 +241,10 @@ class ForwardGraphs:
 
 
 def install_forward_graphs(model: nn.Module) -> None:
-    """Route ``model``'s hidden-state backbone through :class:`ForwardGraphs`; idempotent, and a no-op on a model with
-    no such backbone."""
+    """Route ``model``'s hidden-state backbone through :class:`ForwardGraphs` where its class declares
+    :data:`CAPTURABLE_BACKBONE_ATTR`; idempotent, and a no-op on any other model."""
     backbone = hidden_state_backbone(model)
-    if backbone is None or isinstance(backbone.forward, ForwardGraphs):
+    if backbone is None or not getattr(type(backbone), CAPTURABLE_BACKBONE_ATTR, False):
         return
-    backbone.forward = ForwardGraphs(backbone, backbone.forward)
+    if not isinstance(backbone.forward, ForwardGraphs):
+        backbone.forward = ForwardGraphs(backbone, backbone.forward)

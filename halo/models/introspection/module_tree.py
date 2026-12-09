@@ -10,6 +10,9 @@ from halo.models.introspection.unwrapping import base_transformers_model
 
 # A backbone spelling missing here is invisible to every consumer.
 DECODER_LAYER_LIST_ATTRS: tuple[str, ...] = ("layers", "h", "layer")
+# True on a hidden-state backbone class whose training forward and backward replay exactly from CUDA graphs: no host
+# read inside them decides a kernel's work.
+CAPTURABLE_BACKBONE_ATTR = "_capturable_backbone"
 # ``<attr>.<N>`` at a name boundary (``xlayers.3`` and ``layers.3x`` do not match).
 _DECODER_LAYER_INDEX = re.compile(rf"(?<![^.])(?:{'|'.join(map(re.escape, DECODER_LAYER_LIST_ATTRS))})\.(\d+)(?![^.])")
 # A composite's towers and the projectors beside them (``model.visual``, ``model.vision_tower``, ``model.embed_vision``,
