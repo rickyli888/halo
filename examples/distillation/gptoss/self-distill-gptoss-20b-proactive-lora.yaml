@@ -19,7 +19,7 @@ attn_implementation: eager
 reset_sinks: false
 
 # --- Self-distillation (OPD) loss ---
-sdpg_answer_field: answer
+# The hint is the rows' answer column; scripts/proactive_workspace/episode.py appends the same text in rollouts.
 sdpg_hint_template: "\n\nHow to handle this request: {answer}"
 sdpg_beta_warmup_steps: 10
 sdpg_beta_decay_steps: 20
@@ -45,7 +45,6 @@ merge_expert_lora_on_save: true
 
 per_device_train_batch_size: 1
 gradient_accumulation_steps: 16
-gradient_checkpointing: true
 learning_rate: 1.0e-4
 lr_scheduler_type: cosine
 warmup_steps: 5
@@ -53,4 +52,3 @@ num_train_epochs: 1
 max_length: 8192   # the self-distill collator raises on over-length rows; the hint needs headroom
 
 output_dir: checkpoints/self-distill-gptoss-20b-proactive-lora
-report_to: none
