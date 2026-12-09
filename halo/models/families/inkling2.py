@@ -394,6 +394,8 @@ def _fits_unchecked(hidden_states: torch.Tensor, kept: int) -> bool:
 def crossing_taps(position_ids: torch.Tensor, kernel_size: int) -> tuple[tuple[int, torch.Tensor], ...]:
     """Per lag, the tokens of a one-row ``position_ids`` whose tap at that lag reaches into the previous document:
     ``position < lag <= token index``. Empty on a row holding one document."""
+    if getattr(position_ids, _RESTARTS_ATTR, None) is False:
+        return ()
     cache = getattr(position_ids, _CROSSING_TAPS_ATTR, None)
     if cache is None:
         cache = {}
@@ -521,6 +523,31 @@ def _dynamic_short_convolution_forward(upstream):
     return forward
 
 
+def _text_model_forward(upstream):
+    """Without ``position_ids`` and without a cache, the tokens numbered from 0 as upstream numbers them, on a tensor
+    marked as restarting nowhere, so the short convolutions take no host read to look for document starts."""
+
+    @functools.wraps(upstream)
+    def forward(
+        self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None, **kwargs
+    ):
+        if position_ids is None and cache is None and kwargs.get("past_key_values") is None:
+            tokens = input_ids if input_ids is not None else inputs_embeds
+            position_ids = torch.arange(tokens.shape[1], device=tokens.device).unsqueeze(0)
+            setattr(position_ids, _RESTARTS_ATTR, False)
+        return upstream(
+            self,
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            position_ids=position_ids,
+            cache=cache,
+            inputs_embeds=inputs_embeds,
+            **kwargs,
+        )
+
+    return forward
+
+
 _CONVOLUTION_PARAMETERS = ("self", "hidden_states", "dynamic_input", "cache", "conv_mask", "cache_offset", "kwargs")
 
 
@@ -543,6 +570,12 @@ def _patch_module(modeling, prefix: str, decoder_layers: tuple[str, ...]) -> Non
         "log_scaled_l2_clip": cls("LogScaledL2Clip").forward,
         "gated_output_projection": cls("GatedOutputProjection").forward,
     }
+    text_model = cls("TextModel")
+    verify_upstream_parameters(
+        text_model.forward,
+        ("self", "input_ids", "attention_mask", "position_ids", "cache", "inputs_embeds", "use_cache", "kwargs"),
+        "_text_model_forward",
+    )
     verify_upstream_parameters(router.forward, ("self", "hidden_states"), "_router_forward")
     verify_upstream_parameters(
         upstream["relative_distance"], ("inputs_embeds", "cache", "is_sliding"), "_relative_distance_forward"
@@ -572,6 +605,7 @@ def _patch_module(modeling, prefix: str, decoder_layers: tuple[str, ...]) -> Non
     verify_upstream_parameters(
         cls("UnweightedRMSNorm").forward, ("self", "hidden_states"), "_unweighted_rms_norm_forward"
     )
+    text_model.forward = _text_model_forward(text_model.forward)
     patch_layer_forward(router, _router_forward)
     modeling.get_relative_distance = _relative_distance_forward(upstream["relative_distance"])
     patch_layer_forward(cls("BlockAttentionResidual"), _block_attention_residual_forward)
