@@ -2,7 +2,9 @@
 formats, with judgments), SFT acceptance and GRPO groups, with and without faithfulness judgments."""
 
 import hashlib
+import io
 import json
+import urllib.error
 
 import pytest
 
@@ -277,6 +279,60 @@ def test_generate_sends_the_system_prompt_and_provider_pins_and_rows_keep_only_t
         {(hashlib.sha256(b"Check every rule.").hexdigest(), "DryRunProvider")},
         False,
     )
+
+
+class _Response(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _completion(content, reasoning):
+    message = {"role": "assistant", "content": content, "reasoning": reasoning}
+    return {"provider": "P", "choices": [{"message": message, "finish_reason": "stop"}], "usage": {"cost": 0.001}}
+
+
+def test_generate_retries_a_rate_limited_request_and_keeps_the_reasoning_apart(tasks_file, tmp_path, monkeypatch):
+    replies = iter(
+        [
+            urllib.error.HTTPError("https://api.invalid/v1", 429, "rate limited", {}, None),
+            _completion("the answer", "the plan"),
+            _completion("the second answer", None),
+        ]
+    )
+
+    def urlopen(request, timeout):
+        reply = next(replies)
+        if isinstance(reply, Exception):
+            raise reply
+        return _Response(json.dumps(reply).encode())
+
+    monkeypatch.setattr(cli.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(cli, "RETRY_BACKOFF_S", 0.0)
+    out = tmp_path / "answers.jsonl"
+    argv = ["generate", "--tasks", str(tasks_file), "--out", str(out), "--base_url", "https://api.invalid/v1"]
+    cli.main([*argv, "--model", "m", "--workers", "1"])
+    assert sorted((row["response"], row["reasoning"]) for row in cli.read_jsonl(out)) == [
+        ("the answer", "the plan"),
+        ("the second answer", None),
+    ]
+
+
+def test_generate_skips_a_request_that_keeps_failing_and_a_rerun_sends_it(tasks_file, tmp_path, monkeypatch):
+    failing = {"choices": [{"message": {"content": "partial"}, "finish_reason": "error"}], "usage": {}}
+    replies = iter([*[failing] * cli.GENERATION_ATTEMPTS, _completion("b", None), _completion("a", None)])
+    monkeypatch.setattr(
+        cli.urllib.request, "urlopen", lambda request, timeout: _Response(json.dumps(next(replies)).encode())
+    )
+    monkeypatch.setattr(cli, "RETRY_BACKOFF_S", 0.0)
+    out = tmp_path / "answers.jsonl"
+    argv = ["generate", "--tasks", str(tasks_file), "--out", str(out), "--base_url", "https://api.invalid/v1"]
+    cli.main([*argv, "--model", "m", "--workers", "1"])
+    first = [row["response"] for row in cli.read_jsonl(out)]
+    cli.main([*argv, "--model", "m", "--workers", "1"])
+    assert (first, sorted(row["response"] for row in cli.read_jsonl(out))) == (["b"], ["a", "b"])
 
 
 def test_generate_without_its_key_stops_naming_where_to_add_it(tasks_file, tmp_path, monkeypatch):

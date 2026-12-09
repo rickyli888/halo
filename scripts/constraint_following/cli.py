@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import sys
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
@@ -30,6 +33,9 @@ from scripts.constraint_following import constraints, documents, evaluation  # n
 from scripts.constraint_following.tasks import Task, build_tasks, sft_row  # noqa: E402
 
 GENERATION_TIMEOUT_S = 900
+GENERATION_ATTEMPTS = 4
+RETRY_BACKOFF_S = 5.0
+RETRY_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
 SCRAPE_ATTEMPTS = 3
 CHAT_COMPLETION_FIXTURE = Path(__file__).with_name("fixtures") / "chat_completion.json"
 SAMPLE_SFT_ROWS = Path(__file__).with_name("sample") / "sft.jsonl"
@@ -182,6 +188,34 @@ def _provider_routing(args: argparse.Namespace) -> dict:
     return routing
 
 
+class TransientGenerationError(RuntimeError):
+    """A request that still failed after ``GENERATION_ATTEMPTS`` tries at a retryable status, a dropped connection or
+    a provider error in the body; a rerun of ``generate`` sends it again."""
+
+
+def _post_completion(request: urllib.request.Request) -> dict:
+    """The completion for ``request``, retried with exponential backoff; any other HTTP error is raised at once."""
+    failure = ""
+    for attempt in range(GENERATION_ATTEMPTS):
+        try:
+            with urllib.request.urlopen(request, timeout=GENERATION_TIMEOUT_S) as response:
+                completion = json.load(response)
+        except urllib.error.HTTPError as error:
+            if error.code not in RETRY_STATUSES:
+                raise
+            failure = f"HTTP {error.code}"
+        except (urllib.error.URLError, http.client.HTTPException, OSError, json.JSONDecodeError) as error:
+            failure = f"{type(error).__name__}: {error}"
+        else:
+            choices = completion.get("choices") or []
+            if choices and choices[0].get("finish_reason") != "error":
+                return completion
+            failure = f"provider error: {str(completion.get('error') or choices)[:300]}"
+        if attempt < GENERATION_ATTEMPTS - 1:
+            time.sleep(RETRY_BACKOFF_S * 2**attempt)
+    raise TransientGenerationError(f"no completion after {GENERATION_ATTEMPTS} attempts: {failure}")
+
+
 def _chat_completion(args: argparse.Namespace, messages: list[dict[str, str]], seed: int) -> dict:
     body = {
         "model": args.model,
@@ -201,8 +235,7 @@ def _chat_completion(args: argparse.Namespace, messages: list[dict[str, str]], s
     )
     if args.dry_run:
         return _replay_completion(request)
-    with urllib.request.urlopen(request, timeout=GENERATION_TIMEOUT_S) as response:
-        return json.load(response)
+    return _post_completion(request)
 
 
 def answer_cost(row: Mapping, price: tuple[float, float]) -> float:
@@ -224,7 +257,9 @@ def _generate(args: argparse.Namespace) -> None:
     ``--out`` so a rerun resumes; each request's seed derives from the run seed, the task and the sample index.
     Requests go in an order fixed by their seeds, so a ``--budget_usd`` stop leaves a spread of documents answered,
     at most ``--workers`` at a time: once the rows in ``--out`` cost the budget no new one is sent, and those in flight
-    still land. A ``--system_prompt`` goes into the requests only; each row keeps its sha256."""
+    still land. A request that fails after its retries is skipped and left for a rerun. A ``--system_prompt`` goes into
+    the requests only; each row keeps its sha256. Each row keeps the provider's ``reasoning`` text apart from the
+    answer, ``None`` where it returned none."""
     if args.api_key_env and not args.dry_run:
         require_api_key(args.api_key_env)
     if args.budget_usd is not None and args.price is None:
@@ -258,6 +293,7 @@ def _generate(args: argparse.Namespace) -> None:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     queue = iter(requests)
     in_flight: dict[Future, tuple[Task, int]] = {}
+    failed = 0
     with ThreadPoolExecutor(max_workers=args.workers) as pool, args.out.open("a", encoding="utf-8") as out:
 
         def send_next() -> None:
@@ -272,7 +308,14 @@ def _generate(args: argparse.Namespace) -> None:
             finished, _ = wait(in_flight, return_when=FIRST_COMPLETED)
             for future in finished:
                 task, sample = in_flight.pop(future)
-                completion = future.result()
+                try:
+                    completion = future.result()
+                except TransientGenerationError as error:
+                    failed += 1
+                    print(f"no answer for {task.task_id} sample {sample}, left for a rerun: {error}")
+                    if args.budget_usd is None or spent < args.budget_usd:
+                        send_next()
+                    continue
                 choice = completion["choices"][0]
                 row = {
                     "task_id": task.task_id,
@@ -283,6 +326,7 @@ def _generate(args: argparse.Namespace) -> None:
                     "served_by": completion.get("provider"),
                     "system_prompt_sha256": system_prompt_sha256,
                     "response": choice["message"]["content"],
+                    "reasoning": choice["message"].get("reasoning"),
                     "finish_reason": choice.get("finish_reason"),
                     "usage": completion.get("usage"),
                 }
@@ -291,6 +335,8 @@ def _generate(args: argparse.Namespace) -> None:
                 spent += answer_cost(row, price)
                 if args.budget_usd is None or spent < args.budget_usd:
                     send_next()
+    if failed:
+        print(f"{failed} requests failed after their retries: rerun the same command to send them again")
     if args.budget_usd is not None and spent >= args.budget_usd:
         print(f"budget reached: ${spent:.2f} of ${args.budget_usd:.2f}, {sum(1 for _ in queue)} requests not sent")
 
