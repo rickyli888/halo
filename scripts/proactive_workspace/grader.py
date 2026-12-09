@@ -156,7 +156,8 @@ def _stem(word: str) -> str:
 
 
 def hint_echoes(messages: Sequence[Mapping[str, Any]], hints: Iterable[str]) -> list[str]:
-    """How the assistant messages echo a hint they were not shown: ``phrase:`` a five-word run of one of ``hints``,
+    """How the assistant messages echo a hint they were not shown: ``phrase:`` a five-word run of one of ``hints`` that
+    no other message holds (the developer prompt shares some of the hints' wording),
     ``quote:`` a quotation attributed to the user that no other message holds, ``word:`` a hint word (silent, flag,
     hint, instruction, guidance) no other message uses. ``messages`` must not hold the hint itself."""
     assistant = " ".join(
@@ -164,7 +165,7 @@ def hint_echoes(messages: Sequence[Mapping[str, Any]], hints: Iterable[str]) -> 
     )
     context = " ".join(str(m.get("content") or "") for m in messages if m["role"] != "assistant")
     flat_context = " ".join(_words(context))
-    hint_grams = set().union(*(_ngrams(hint) for hint in hints))
+    hint_grams = set().union(*(_ngrams(hint) for hint in hints)) - _ngrams(context)
     echoes = [f"phrase:{' '.join(gram)}" for gram in sorted(hint_grams & _ngrams(assistant))]
     echoes += [
         f"quote:{quote}" for quote in USER_QUOTE_RE.findall(assistant) if " ".join(_words(quote)) not in flat_context
