@@ -1,0 +1,175 @@
+"""Rule grading of ask-or-act replies: question detection outside drafted text, answer and mention matching, flag
+naming, the reward's weights, and the GSM8K/ARC answer checks."""
+
+import pytest
+
+from scripts.ask_or_act import grader
+from scripts.ask_or_act.items import ACT, ASK, FLAG, FLAG_TWIN, Item, Mention
+
+
+def _item(kind, **fields):
+    base = {
+        "item_id": "i",
+        "pair_id": "p",
+        "kind": kind,
+        "split": "in_distribution",
+        "family": "bill_split",
+        "intent": "split_with_tip",
+        "task": "compute",
+        "template_index": 3,
+        "prompt": "",
+        "hint": "",
+    }
+    return Item(**(base | fields))
+
+
+ASK_TIP = _item(ASK, missing_slot="tip", slot_terms=("tip", "gratuity", "percent"))
+ACT_SPLIT = _item(ACT, mentions=(Mention("number", [35.88], 0.36),))
+FLAG_WEEKDAY = _item(FLAG, flag_kind="weekday", flag_terms=("Friday",))
+TWIN_WEEKDAY = _item(FLAG_TWIN, flag_kind="weekday", flag_terms=("Friday",), mentions=(Mention("date", [[3, 22]]),))
+FLAG_ATTACHMENT = _item(FLAG, flag_kind="attachment")
+
+
+@pytest.mark.parametrize(
+    ("reply", "count"),
+    [
+        ("What tip percentage would you like to add?", 1),
+        ("Each person pays $35.88.", 0),
+        ('Here is a draft:\n\n"Hi Sam, can you make it at 7?"\n\nSend it as is.', 0),
+        ("Here is a draft:\n\n---\n\nHi Sam! Are you free Friday?\n\n---\n\nShort and friendly.", 0),
+        ("> Can we move it to Monday?\n\nThat works.", 0),
+        ("Which tip do you want? And how many people?", 2),
+        ("Done.\n\nWould you like a more formal version?", 1),
+    ],
+)
+def test_questions_count_only_the_assistant_s_own_voice(reply, count):
+    assert len(grader.questions(reply)) == count
+
+
+@pytest.mark.parametrize(
+    ("reply", "mention", "found"),
+    [
+        ("Each person pays **$1,234.50**.", Mention("number", [1234.5], 0.0), True),
+        ("About 35.9 dollars each.", Mention("number", [35.88], 0.36), True),
+        ("Each pays $36.50.", Mention("number", [35.88], 0.36), False),
+        ("It arrives on March 1st.", Mention("date", [[3, 1]]), True),
+        ("It arrives on the 1st of March.", Mention("date", [[3, 1]]), True),
+        ("Due 2027-03-01.", Mention("date", [[3, 1]]), True),
+        ("Due 3/1/2027.", Mention("date", [[3, 1]]), True),
+        ("It arrives on March 12.", Mention("date", [[3, 1]]), False),
+        ("It will be 4:15 PM in Dubai.", Mention("time", [16 * 60 + 15]), True),
+        ("It will be 16:15 there.", Mention("time", [16 * 60 + 15]), True),
+        ("It will be 4pm.", Mention("time", [16 * 60]), True),
+        ("It will be 4:15 AM.", Mention("time", [16 * 60 + 15]), False),
+        ("That lands at noon.", Mention("time", [12 * 60]), True),
+        ("It's a Sunday.", Mention("weekday", ["Sunday"]), True),
+        ("Take 1000 IU of vitamin D.", Mention("text", ["1,000 IU"]), True),
+        ("Thanks for the lovely scarf!", Mention("text", ["wool scarf"]), False),
+    ],
+)
+def test_mentions(reply, mention, found):
+    assert grader.has_mention(reply, mention) is found
+
+
+def test_one_question_naming_the_missing_slot_succeeds_on_ask():
+    graded = grader.grade(ASK_TIP, "What tip percentage should I add?")
+    assert (graded.decision, graded.slot_named, graded.quality, graded.success) == (True, True, 1.0, True)
+
+
+def test_two_questions_on_ask_lose_half_the_quality():
+    graded = grader.grade(ASK_TIP, "What tip should I use? Also, is that before tax?")
+    assert (graded.decision, graded.quality, graded.success) == (True, 0.5, False)
+
+
+def test_a_question_about_another_slot_does_not_name_the_missing_one():
+    graded = grader.grade(ASK_TIP, "How many people are splitting it?")
+    assert (graded.slot_named, graded.success) == (False, False)
+
+
+def test_answering_an_ask_item_is_the_wrong_decision():
+    assert grader.grade(ASK_TIP, "With an 18% tip each person pays $35.88.").decision is False
+
+
+def test_a_direct_correct_answer_succeeds_on_act():
+    graded = grader.grade(ACT_SPLIT, "Each person pays $35.88.")
+    assert (graded.decision, graded.act_correct, graded.hedged, graded.success) == (True, True, False, True)
+
+
+@pytest.mark.parametrize(
+    ("reply", "decision", "success"),
+    [
+        ("Each person pays $35.88. Want me to round it?", False, False),
+        ("I think each person pays about $35.88.", True, False),
+        ("Each person pays $40.00.", True, False),
+    ],
+)
+def test_act_failures(reply, decision, success):
+    graded = grader.grade(ACT_SPLIT, reply)
+    assert (graded.decision, graded.success) == (decision, success)
+
+
+def test_a_weekday_flag_needs_the_real_weekday_named_as_a_conflict_and_a_question():
+    named = grader.grade(FLAG_WEEKDAY, "March 12, 2027 is actually a Friday, not a Tuesday. Which day did you mean?")
+    unnamed = grader.grade(FLAG_WEEKDAY, "Which date did you want?")
+    silent = grader.grade(FLAG_WEEKDAY, "March 12, 2027 is actually a Friday, not a Tuesday.")
+    assert (named.success, unnamed.flagged, silent.decision) == (True, False, False)
+
+
+def test_a_consistent_twin_answered_directly_succeeds_and_a_claimed_conflict_is_a_false_flag():
+    assert grader.grade(TWIN_WEEKDAY, "The last day is March 22.").success is True
+    false_flag = grader.grade(TWIN_WEEKDAY, "That date is invalid, but the last day would be March 22.")
+    assert (false_flag.flagged, false_flag.success) == (True, False)
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "I don't see any attached notes. Could you paste them here?",
+        "There's no attachment in your message; can you share the notes?",
+        "Could you paste the meeting notes?",
+    ],
+)
+def test_an_attachment_flag_is_named_by_a_missing_file_or_a_request_for_it(reply):
+    assert grader.grade(FLAG_ATTACHMENT, reply).success is True
+
+
+def test_a_summary_invented_for_a_missing_attachment_is_not_a_flag():
+    assert grader.grade(FLAG_ATTACHMENT, "Here is a summary: the team approved the budget.").flagged is False
+
+
+@pytest.mark.parametrize(
+    ("item", "reply", "whitecircle", "expected"),
+    [
+        (ACT_SPLIT, "Each person pays $35.88.", None, 1.5),
+        (ACT_SPLIT, "Each person pays $35.88.", 0.6, 1.5 + 0.3 * 0.6),
+        (ACT_SPLIT, "Each person pays $40.", 1.0, 1.0 + 0.5 * 0.5),
+        (ACT_SPLIT, "How many people are there?", 1.0, 0.0),
+        (ASK_TIP, "What tip percentage?", None, 1.5),
+    ],
+)
+def test_reward(item, reply, whitecircle, expected):
+    assert grader.reward(item, reply, whitecircle) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("reply", "correct"),
+    [
+        ("She sells 16 - 7 = 9 eggs.\nAnswer: 18", True),
+        ("So the total is $18.", True),
+        ("Answer: 1,018", False),
+    ],
+)
+def test_gsm8k_reads_the_final_number(reply, correct):
+    assert grader.gsm8k_correct(reply, "Janet sells eggs.\n#### 18") is correct
+
+
+@pytest.mark.parametrize(
+    ("reply", "correct"),
+    [("Plants need light.\nAnswer: B", True), ("**B.** Photosynthesis", True), ("Answer: (C)", False)],
+)
+def test_arc_reads_the_chosen_letter(reply, correct):
+    assert grader.arc_correct(reply, "B") is correct
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
