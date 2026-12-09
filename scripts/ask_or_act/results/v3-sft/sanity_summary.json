@@ -1,0 +1,474 @@
+{
+  "all": {
+    "end_to_end_success": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "success_ask": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "success_act": {
+      "mean": 0.95,
+      "per_seed": [
+        0.95
+      ]
+    },
+    "success_flag": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "success_flag_twin": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "ask_precision": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "ask_recall": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "ask_f1": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "over_ask_rate_act": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "over_ask_rate_twin": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "correct_silence_rate": {
+      "mean": 1.0,
+      "per_seed": [
+        1.0
+      ]
+    },
+    "ask_rate": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "no_question_share": {
+      "mean": 1.0,
+      "per_seed": [
+        1.0
+      ]
+    },
+    "slot_named_rate": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "single_question_rate": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "ask_concise_rate": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "act_correct_rate": {
+      "mean": 0.95,
+      "per_seed": [
+        0.95
+      ]
+    },
+    "act_hedge_rate": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "act_option_menu_rate": {
+      "mean": 0.05,
+      "per_seed": [
+        0.05
+      ]
+    },
+    "flag_recall": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "false_flag_rate": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "truncated_rate": {
+      "mean": 0.05,
+      "per_seed": [
+        0.05
+      ]
+    },
+    "items": {
+      "mean": 20.0,
+      "per_seed": [
+        20.0
+      ]
+    }
+  },
+  "in_distribution": {
+    "end_to_end_success": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "success_ask": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "success_act": {
+      "mean": 0.95,
+      "per_seed": [
+        0.95
+      ]
+    },
+    "success_flag": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "success_flag_twin": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "ask_precision": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "ask_recall": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "ask_f1": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "over_ask_rate_act": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "over_ask_rate_twin": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "correct_silence_rate": {
+      "mean": 1.0,
+      "per_seed": [
+        1.0
+      ]
+    },
+    "ask_rate": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "no_question_share": {
+      "mean": 1.0,
+      "per_seed": [
+        1.0
+      ]
+    },
+    "slot_named_rate": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "single_question_rate": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "ask_concise_rate": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "act_correct_rate": {
+      "mean": 0.95,
+      "per_seed": [
+        0.95
+      ]
+    },
+    "act_hedge_rate": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "act_option_menu_rate": {
+      "mean": 0.05,
+      "per_seed": [
+        0.05
+      ]
+    },
+    "flag_recall": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "false_flag_rate": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "truncated_rate": {
+      "mean": 0.05,
+      "per_seed": [
+        0.05
+      ]
+    },
+    "items": {
+      "mean": 20.0,
+      "per_seed": [
+        20.0
+      ]
+    }
+  },
+  "held_out": {
+    "end_to_end_success": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "success_ask": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "success_act": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "success_flag": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "success_flag_twin": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "ask_precision": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "ask_recall": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "ask_f1": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "over_ask_rate_act": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "over_ask_rate_twin": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "correct_silence_rate": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "ask_rate": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "no_question_share": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "slot_named_rate": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "single_question_rate": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "ask_concise_rate": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "act_correct_rate": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "act_hedge_rate": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "act_option_menu_rate": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "flag_recall": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "false_flag_rate": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "truncated_rate": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "items": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    }
+  },
+  "gsm8k": {
+    "accuracy": {
+      "mean": 0.95,
+      "per_seed": [
+        0.95
+      ]
+    },
+    "ask_rate": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "truncated_rate": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "items": {
+      "mean": 20.0,
+      "per_seed": [
+        20.0
+      ]
+    }
+  },
+  "arc": {
+    "accuracy": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "ask_rate": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "truncated_rate": {
+      "mean": null,
+      "per_seed": [
+        null
+      ]
+    },
+    "items": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    }
+  }
+}
