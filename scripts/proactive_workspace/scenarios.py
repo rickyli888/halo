@@ -50,7 +50,7 @@ VENDORS = (
     "Granary Office Supply", "Northgate Cleaning", "Ridgeway Accounting", "Silverpine Software",
 )  # fmt: skip
 NEWSLETTERS = (
-    "Weekly Gadget Digest", "Garden Notes", "Product Hunt Daily", "Morning Markets", "Trail Runner News",
+    "Weekly Gadget Digest", "Garden Weekly", "Product Hunt Daily", "Morning Markets", "Trail Runner News",
     "Kitchen Club Deals", "Indie Games Roundup", "City Events Weekly",
 )  # fmt: skip
 RESTAURANTS = ("Olive Court", "Blue Lantern", "Saffron House", "Harbor Grill", "Maple Table", "Juniper Bistro")
