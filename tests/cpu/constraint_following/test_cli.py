@@ -123,6 +123,32 @@ def test_sft_shortest_takes_the_shortest_passing_answer_at_the_sampled_effort_wi
     )
 
 
+def test_training_rows_skip_answers_cut_off_at_the_token_limit(tmp_path):
+    tasks_path, answers = tmp_path / "tasks.jsonl", tmp_path / "answers.jsonl"
+    cli.write_jsonl(tasks_path, [rule_task("t").to_dict()])
+    cli.write_jsonl(
+        answers,
+        [
+            {"task_id": "t", "response": "the budget", "finish_reason": "length"},
+            {"task_id": "t", "response": "the budget passed.", "finish_reason": "stop"},
+            {"task_id": "t", "response": "The budget, passed and more.", "finish_reason": "length"},
+            {"task_id": "t", "response": "The budget passed.", "finish_reason": "stop"},
+            {"task_id": "t", "response": None, "finish_reason": "length"},
+        ],
+    )
+    outs = {name: tmp_path / f"{name}.jsonl" for name in ("sft", "dpo", "grpo")}
+    common = ["--tasks", str(tasks_path), "--answers", str(answers)]
+    cli.main(["sft", *common, "--shortest", "--out", str(outs["sft"])])
+    cli.main(["dpo", *common, "--out", str(outs["dpo"])])
+    cli.main(["grpo", *common, "--out", str(outs["grpo"])])
+    (sft,), (dpo,), (grpo,) = (cli.read_jsonl(path) for path in outs.values())
+    assert (sft["prompt"][-1]["content"], dpo["rejected"][0]["content"], grpo["rewards"]) == (
+        "the budget passed.",
+        "The budget passed.",
+        [1.0, 0.5],
+    )
+
+
 def test_dpo_pairs_the_shortest_pass_with_the_failure_breaking_fewest_constraints(tmp_path):
     tasks_path, answers, out = tmp_path / "tasks.jsonl", tmp_path / "answers.jsonl", tmp_path / "dpo.jsonl"
     cli.write_jsonl(tasks_path, [rule_task("mixed").to_dict(), rule_task("all_pass").to_dict()])

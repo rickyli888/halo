@@ -423,6 +423,12 @@ def _report(args: argparse.Namespace) -> None:
         args.json.write_text(json.dumps(report, indent=2) + "\n")
 
 
+def is_complete(answer: Mapping) -> bool:
+    """Whether an answer row holds a whole reply: text that was not cut off at the token limit, which a chat template
+    would otherwise close as if the model had ended its turn there."""
+    return bool((answer["response"] or "").strip()) and answer.get("finish_reason") != "length"
+
+
 def _reasoning_of(args: argparse.Namespace, answer: Mapping) -> str | None:
     return answer.get("reasoning") if args.with_reasoning else None
 
@@ -430,7 +436,7 @@ def _reasoning_of(args: argparse.Namespace, answer: Mapping) -> str | None:
 def _sft(args: argparse.Namespace) -> None:
     """Halo SFT rows: per task, an answer that meets every constraint strictly and, given ``--judgments``, that the
     judge found fully faithful, from the first ``--answers`` file holding one: its first such answer, or with
-    ``--shortest`` its shortest."""
+    ``--shortest`` its shortest. Only complete answers count (``is_complete``), here and in ``dpo`` and ``grpo``."""
     answer_files = [answers_by_task(path, judgments) for path, judgments in _paired(args.answers, args.judgments)]
     answered = {task_id for answers in answer_files for task_id in answers}
     rows = []
@@ -440,7 +446,7 @@ def _sft(args: argparse.Namespace) -> None:
             accepted = [
                 answer
                 for answer in answers.get(task.task_id, [])
-                if answer["response"] is not None
+                if is_complete(answer)
                 and evaluation.constraint_reward(task, answer["response"]) == 1.0
                 and (not args.judgments or answer["faithfulness"] == 1.0)
             ]
@@ -464,11 +470,9 @@ def _sft(args: argparse.Namespace) -> None:
 
 
 def _scored_answers(task: Task, answers: Sequence[dict]) -> list[tuple[float, dict]]:
-    """Each non-blank answer with the fraction of the task's constraints it meets strictly."""
+    """Each complete answer with the fraction of the task's constraints it meets strictly."""
     return [
-        (evaluation.constraint_reward(task, answer["response"]), answer)
-        for answer in answers
-        if (answer["response"] or "").strip()
+        (evaluation.constraint_reward(task, answer["response"]), answer) for answer in answers if is_complete(answer)
     ]
 
 
@@ -522,7 +526,7 @@ def _grpo(args: argparse.Namespace) -> None:
         sampled = [
             answer
             for answer in answers.get(task.task_id, [])
-            if answer["response"] is not None and (args.judgments is None or answer["faithfulness"] is not None)
+            if is_complete(answer) and (args.judgments is None or answer["faithfulness"] is not None)
         ]
         met = [evaluation.constraint_reward(task, answer["response"]) for answer in sampled]
         rewards = [
