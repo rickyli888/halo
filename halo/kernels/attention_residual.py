@@ -16,9 +16,10 @@ from torch.autograd.function import once_differentiable
 # pads its states to 8 or to 16, the two widths the warm-up compiles.
 MAX_STATES = 16
 _STATE_WIDTHS = (8, MAX_STATES)
-# Columns per step of the hidden loop, and the warps that share them.
+# Columns per step of the hidden loop, and the warps that share them in each direction.
 _BLOCK = 256
-_NUM_WARPS = 8
+_FORWARD_WARPS = 8
+_BACKWARD_WARPS = 4
 
 
 @triton.jit
@@ -43,9 +44,17 @@ def _query_tile(query_ptr, queries, hidden, cols, heads):
     ).to(tl.float32)
 
 
+@triton.jit
+def _softmax_weights(dots, rstd, in_weight, scale):
+    """Each query's softmax over the states of ``scale * rstd * dots``, zero off ``in_weight``."""
+    logits = tl.where(in_weight, dots * rstd[:, None] * scale, float("-inf"))
+    weights = tl.exp(logits - tl.max(logits, axis=0)[None, :])
+    return tl.where(in_weight, weights / tl.sum(weights, axis=0)[None, :], 0.0)
+
+
 @triton.jit(do_not_specialize=["states", "queries"])
 def _forward_kernel(
-    block_ptr, partial_ptr, query_ptr, out_ptr, rstd_ptr, weight_ptr, states, queries, hidden, eps, scale,
+    block_ptr, partial_ptr, query_ptr, out_ptr, rstd_ptr, dot_ptr, states, queries, hidden, eps, scale,
     S_PAD: tl.constexpr, Q_PAD: tl.constexpr, BLOCK: tl.constexpr,
 ):  # fmt: skip
     row = tl.program_id(0).to(tl.int64)
@@ -64,12 +73,10 @@ def _forward_kernel(
     rstd = tl.rsqrt(tl.sum(squares, axis=1) / hidden + eps)
     dots = tl.sum(dots, axis=2)
     in_state = lanes < states
-    logits = tl.where(in_state[:, None], dots * rstd[:, None] * scale, float("-inf"))
-    weights = tl.exp(logits - tl.max(logits, axis=0)[None, :])
-    weights = weights / tl.sum(weights, axis=0)[None, :]
-    tl.store(rstd_ptr + row * states + lanes, rstd, mask=in_state)
     in_weight = in_state[:, None] & (heads[None, :] < queries)
-    tl.store(weight_ptr + (row * states + lanes[:, None]) * queries + heads[None, :], weights, mask=in_weight)
+    weights = _softmax_weights(dots, rstd, in_weight, scale)
+    tl.store(rstd_ptr + row * states + lanes, rstd, mask=in_state)
+    tl.store(dot_ptr + (row * states + lanes[:, None]) * queries + heads[None, :], dots, mask=in_weight)
     mixing = weights * rstd[:, None]
     for start in range(0, hidden, BLOCK):
         cols = start + tl.arange(0, BLOCK)
@@ -81,31 +88,30 @@ def _forward_kernel(
 
 @triton.jit(do_not_specialize=["states", "queries"])
 def _backward_kernel(
-    block_ptr, partial_ptr, query_ptr, grad_ptr, rstd_ptr, weight_ptr, dblock_ptr, dpartial_ptr, dlogit_ptr,
+    block_ptr, partial_ptr, query_ptr, grad_ptr, rstd_ptr, dot_ptr, dblock_ptr, dpartial_ptr, dlogit_ptr,
     states, queries, hidden, scale, S_PAD: tl.constexpr, Q_PAD: tl.constexpr, BLOCK: tl.constexpr,
 ):  # fmt: skip
     # With n_j = r_j x_j, l_qj = scale (n_j . q_q), w = softmax_j(l) and out_q = sum_j w_qj n_j: the gradient reaching
-    # n_j is u_j = sum_q (w_qj g_q + scale dl_qj q_q), and dx_j = r_j u_j - x_j r_j^3 (u_j . x_j) / hidden.
+    # n_j is u_j = sum_q (w_qj g_q + scale dl_qj q_q), and dx_j = r_j u_j - x_j r_j^3 (u_j . x_j) / hidden. Tiles stay
+    # [S_PAD, BLOCK], one query at a time: [S_PAD, Q_PAD, BLOCK] products and accumulators multiply the registers.
     row = tl.program_id(0).to(tl.int64)
     lanes = tl.arange(0, S_PAD)
     heads = tl.arange(0, Q_PAD)
     blocks = states - 1
     in_state = lanes < states
     in_weight = in_state[:, None] & (heads[None, :] < queries)
-    rstd = tl.load(rstd_ptr + row * states + lanes, mask=in_state, other=0.0)
     weight_cells = (row * states + lanes[:, None]) * queries + heads[None, :]
-    weights = tl.load(weight_ptr + weight_cells, mask=in_weight, other=0.0)
-    grad_dots = tl.zeros((S_PAD, Q_PAD, BLOCK), dtype=tl.float32)
-    query_dots = tl.zeros((S_PAD, Q_PAD, BLOCK), dtype=tl.float32)
+    rstd = tl.load(rstd_ptr + row * states + lanes, mask=in_state, other=0.0)
+    query_dots = tl.load(dot_ptr + weight_cells, mask=in_weight, other=0.0)
+    weights = _softmax_weights(query_dots, rstd, in_weight, scale)
+    grad_row = grad_ptr + row * queries * hidden
+    grad_dots = tl.zeros((S_PAD, Q_PAD), dtype=tl.float32)
     for start in range(0, hidden, BLOCK):
         cols = start + tl.arange(0, BLOCK)
         x = _state_tile(block_ptr, partial_ptr, row, blocks, hidden, cols, lanes)
-        grad = _query_tile(grad_ptr + row * queries * hidden, queries, hidden, cols, heads)
-        query = _query_tile(query_ptr, queries, hidden, cols, heads)
-        grad_dots += x[:, None, :] * grad[None, :, :]
-        query_dots += x[:, None, :] * query[None, :, :]
-    grad_dots = tl.sum(grad_dots, axis=2)
-    query_dots = tl.sum(query_dots, axis=2)
+        for head in tl.static_range(Q_PAD):
+            grad = tl.load(grad_row + head * hidden + cols, mask=(cols < hidden) & (head < queries), other=0.0)
+            grad_dots += tl.where(heads[None, :] == head, tl.sum(x * grad[None, :], axis=1)[:, None], 0.0)
     dweights = grad_dots * rstd[:, None]
     dlogits = weights * (dweights - tl.sum(weights * dweights, axis=0)[None, :])
     tl.store(dlogit_ptr + weight_cells, dlogits * rstd[:, None], mask=in_weight)
@@ -115,22 +121,30 @@ def _backward_kernel(
         cols = start + tl.arange(0, BLOCK)
         in_col = cols < hidden
         x = _state_tile(block_ptr, partial_ptr, row, blocks, hidden, cols, lanes)
-        grad = _query_tile(grad_ptr + row * queries * hidden, queries, hidden, cols, heads)
-        query = _query_tile(query_ptr, queries, hidden, cols, heads)
-        normed_grad = tl.sum(weights[:, :, None] * grad[None, :, :] + query_grads[:, :, None] * query[None, :, :], 1)
+        normed_grad = tl.zeros((S_PAD, BLOCK), dtype=tl.float32)
+        for head in tl.static_range(Q_PAD):
+            in_head = in_col & (head < queries)
+            grad = tl.load(grad_row + head * hidden + cols, mask=in_head, other=0.0)
+            query = tl.load(query_ptr + head * hidden + cols, mask=in_head, other=0.0)
+            weight = tl.sum(tl.where(heads[None, :] == head, weights, 0.0), axis=1)
+            query_grad = tl.sum(tl.where(heads[None, :] == head, query_grads, 0.0), axis=1)
+            normed_grad += weight[:, None] * grad[None, :] + query_grad[:, None] * query[None, :]
         dx = normed_grad * rstd[:, None] - x * coefficient[:, None]
         tl.store(
             dblock_ptr + (row * blocks + lanes[:, None]) * hidden + cols[None, :],
             dx.to(dblock_ptr.dtype.element_ty),
             mask=(lanes[:, None] < blocks) & in_col[None, :],
         )
-        dpartial = tl.sum(tl.where(lanes[:, None] == blocks, dx, 0.0), axis=0)
-        tl.store(dpartial_ptr + row * hidden + cols, dpartial.to(dpartial_ptr.dtype.element_ty), mask=in_col)
+        tl.store(
+            dpartial_ptr + row * hidden + cols[None, :] + 0 * lanes[:, None],
+            dx.to(dpartial_ptr.dtype.element_ty),
+            mask=(lanes[:, None] == blocks) & in_col[None, :],
+        )
 
 
-def _launch_options(states: int, queries: int) -> dict:
+def _launch_options(states: int, queries: int, warps: int) -> dict:
     width = next(width for width in _STATE_WIDTHS if states <= width)
-    return {"S_PAD": width, "Q_PAD": triton.next_power_of_2(queries), "BLOCK": _BLOCK, "num_warps": _NUM_WARPS}
+    return {"S_PAD": width, "Q_PAD": triton.next_power_of_2(queries), "BLOCK": _BLOCK, "num_warps": warps}
 
 
 class _AttentionResidual(torch.autograd.Function):
@@ -144,28 +158,28 @@ class _AttentionResidual(torch.autograd.Function):
         options = {"device": partial.device, "dtype": torch.float32}
         out = torch.empty(rows, count, hidden, **options)
         rstd = torch.empty(rows, blocks + 1, **options)
-        weights = torch.empty(rows, blocks + 1, count, **options)
+        dots = torch.empty(rows, blocks + 1, count, **options)
         # An empty block stack is never read; any valid pointer stands in for it.
         _forward_kernel[(rows,)](
-            block_states if blocks else partial, partial, queries, out, rstd, weights, blocks + 1, count, hidden, eps,
-            hidden**-0.5, **_launch_options(blocks + 1, count),
+            block_states if blocks else partial, partial, queries, out, rstd, dots, blocks + 1, count, hidden, eps,
+            hidden**-0.5, **_launch_options(blocks + 1, count, _FORWARD_WARPS),
         )  # fmt: skip
-        ctx.save_for_backward(block_states, partial, queries, rstd, weights)
+        ctx.save_for_backward(block_states, partial, queries, rstd, dots)
         return out.view(*partial.shape[:-1], count, hidden)
 
     @staticmethod
     @once_differentiable
     def backward(ctx, grad_out: torch.Tensor):
-        block_states, partial, queries, rstd, weights = ctx.saved_tensors
+        block_states, partial, queries, rstd, dots = ctx.saved_tensors
         hidden, blocks, count = partial.shape[-1], block_states.shape[-2], queries.shape[0]
         rows = partial.numel() // hidden
         dblock, dpartial = torch.empty_like(block_states), torch.empty_like(partial)
-        dlogits = torch.empty_like(weights)
+        dlogits = torch.empty_like(dots)
         scale = hidden**-0.5
         _backward_kernel[(rows,)](
-            block_states if blocks else partial, partial, queries, grad_out.float().contiguous(), rstd, weights,
+            block_states if blocks else partial, partial, queries, grad_out.float().contiguous(), rstd, dots,
             dblock if blocks else dpartial, dpartial, dlogits, blocks + 1, count, hidden, scale,
-            **_launch_options(blocks + 1, count),
+            **_launch_options(blocks + 1, count, _BACKWARD_WARPS),
         )  # fmt: skip
         dqueries = None
         if ctx.needs_input_grad[2]:
