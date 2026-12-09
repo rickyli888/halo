@@ -36,7 +36,8 @@ def test_train_step_trains_on_local_disk_and_exports_only_when_asked():
     command = build_command("train", ["recipe.yaml", "--max_steps=5"])
     assert "self_distill.py $recipe --max_steps=5 --output_dir=$D/checkpoint" in command
     assert "recipe=recipe.yaml;" in command
-    assert 'if [ "${EXPORT_MODEL:-0}" = 1 ]; then mkdir -p $OUT/model' in command
+    assert 'if [ "${EXPORT_MODEL:-0}" = 1 ]; then last=$(ls -d $D/checkpoint/checkpoint-* | sort -t- -k2 -n' in command
+    assert "cp -r $last/resume_adapter $OUT/adapter" in command
     argv = build_job("train", bucket="b/b", run="r", timeout="1h", checkout=Path("/c"), eval_args=[], env=["A=1"])
     assert argv[argv.index("A=1") - 1] == "-e"
 
