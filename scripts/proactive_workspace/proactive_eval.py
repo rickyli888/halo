@@ -362,7 +362,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--reasoning_field", choices=("content", "reasoning"), default="content")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--paired_with", type=Path, help="an earlier --out of the same items and seeds")
-    parser.add_argument("--transcripts", action="store_true", help="also write each episode's messages")
+    parser.add_argument("--transcripts", action="store_true", help="also write each episode's messages as it finishes")
     parser.add_argument(
         "--hint", action="store_true", help="append each scenario's gold hint to its request (rollouts)"
     )
@@ -407,8 +407,20 @@ def main(argv: Sequence[str] | None = None) -> None:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     started = time.perf_counter()
 
+    transcripts = args.out.with_suffix(".transcripts.jsonl")
+    if args.transcripts:
+        transcripts.write_text("")
+    written: set[int] = set()
+
     def on_round(round_index: int) -> None:
         finished = [e for e in episodes if e.done]
+        if args.transcripts:
+            with transcripts.open("a") as handle:
+                for episode in finished:
+                    if id(episode) not in written:
+                        written.add(id(episode))
+                        record = {"id": episode.scenario["id"], "seed": episode.seed, "messages": episode.messages}
+                        handle.write(json.dumps(record) + "\n")
         elapsed = time.perf_counter() - started
         print(f"round {round_index}: {len(finished)}/{len(episodes)} episodes done, {elapsed:.0f}s", flush=True)
         partial = build_report([grade_episode(e) for e in finished], seeds, config=config, seconds=elapsed)
@@ -423,13 +435,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     if isinstance(backend, OpenAIBackend):
         report["served_by"] = dict(backend.served_by)
     args.out.write_text(json.dumps(report, indent=1))
-    if args.transcripts:
-        with args.out.with_suffix(".transcripts.jsonl").open("w") as handle:
-            for episode in episodes:
-                handle.write(
-                    json.dumps({"id": episode.scenario["id"], "seed": episode.seed, "messages": episode.messages})
-                    + "\n"
-                )
     metrics = report["metrics"]
     print(json.dumps({k: metrics[k] for k in ("items", "success", "success_by_label", "speak_silence")}, indent=1))
     print(json.dumps(report["throughput"]))

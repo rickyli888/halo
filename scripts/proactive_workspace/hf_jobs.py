@@ -1,12 +1,14 @@
-"""Run the proactive-workspace steps as HuggingFace Jobs: ``eval`` (HF generate in the Halo Hopper image on one
-H200), ``rollouts`` (a vLLM server and the eval loop in Halo's vLLM image on one H200) and ``tests`` (ruff and the
-CPU tests in the Halo image on a CPU flavor). The job runs this checkout's tracked and new files, synced to a bucket
-and mounted read-only, and writes ``<bucket>/ft-gpt-oss/<run>/``. Everything after ``--`` goes to
-proactive_eval.py, whose ``--out`` the job sets. HF_TOKEN comes from this environment (macOS Keychain).
+"""Run the proactive-workspace steps as HuggingFace Jobs on one H200: ``eval`` (HF generate in the Halo Hopper
+image), ``vllm`` (vllm_eval.sh in Halo's vLLM image: rollouts with ``--hint``, or the eval), ``train`` (the
+self-distill script in the Halo image), and ``tests`` (ruff and the CPU tests, on a CPU flavor). The job runs this
+checkout's tracked and new files, synced to a bucket and mounted read-only, and writes ``<bucket>/ft-gpt-oss/<run>/``.
+Everything after ``--`` goes to the step's script: proactive_eval.py's arguments for ``eval``, the model then
+proactive_eval.py's arguments for ``vllm``, the recipe then its overrides for ``train``. HF_TOKEN comes from this
+environment (macOS Keychain).
 
     HF_TOKEN=$(security find-generic-password -a "$USER" -s HF_TOKEN -w) \\
-    python scripts/proactive_workspace/hf_jobs.py eval --bucket rickyli888/halo-ft-gpt-oss --run base-smoke \\
-        --timeout 20m -- --model unsloth/gpt-oss-20b-BF16 --items generate:eval:150:0 --limit 20 --seeds 0
+    python scripts/proactive_workspace/hf_jobs.py vllm --bucket rickyli888/halo-ft-gpt-oss --run base \\
+        --timeout 20m -- unsloth/gpt-oss-20b-BF16 --items generate:eval:150:0 --seeds 0
 
 Prints the job id; follow it with ``hf jobs logs <id>``. ``--preview`` prints the resolved job and submits nothing.
 """
@@ -29,25 +31,14 @@ VLLM_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0"
 CHECKOUT = "/ft"
 OUTPUTS = "/outputs"
 EVAL_SCRIPT = "scripts/proactive_workspace/proactive_eval.py"
-FLAVORS = {"eval": "h200", "rollouts": "h200", "tests": "cpu-upgrade"}
-IMAGES = {"eval": HALO_IMAGE, "rollouts": VLLM_IMAGE, "tests": HALO_IMAGE}
+FLAVORS = {"eval": "h200", "vllm": "h200", "train": "h200", "tests": "cpu-upgrade"}
+IMAGES = {"eval": HALO_IMAGE, "vllm": VLLM_IMAGE, "train": HALO_IMAGE, "tests": HALO_IMAGE}
+SELF_DISTILL_SCRIPT = "scripts/training/distillation/self_distill.py"
 # The job's scratch: /scratch is the large local disk on GPU flavors; elsewhere /tmp.
 PREAMBLE = (
     'set -euo pipefail; D=/scratch; [ -d $D ] || D=/tmp; mkdir -p $D/hf $D/tmp "$OUT"; '
     "export HF_HOME=$D/hf TMPDIR=$D/tmp; "
     "(nvidia-smi --query-gpu=name,memory.total --format=csv || true); df -h $D | tail -1; cd " + CHECKOUT + "; "
-)
-HEALTH = "python3 -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\" 2>/dev/null"
-VLLM_SERVE = (
-    "vllm serve unsloth/gpt-oss-20b-BF16 --port 8000 --gpu-memory-utilization 0.9 --enable-prefix-caching "
-    "--enable-auto-tool-choice --tool-parser-plugin /opt/gpt_oss_text_tool_parser.py --tool-call-parser gpt_oss_text "
-    "--reasoning-parser-plugin /opt/gpt_oss_reasoning_parser.py --reasoning-parser openai_gptoss "
-    "--chat-template " + CHECKOUT + "/jinja-templates/gpt-oss/gpt-oss-harmony.jinja > $OUT/vllm.log 2>&1 & "
-    "for _ in $(seq 120); do "
-    + HEALTH
-    + " && break; sleep 5; done; "
-    + HEALTH
-    + " || { tail -50 $OUT/vllm.log; exit 1; }; "
 )
 
 
@@ -84,14 +75,14 @@ def build_command(step: str, eval_args: Sequence[str]) -> str:
         return PREAMBLE + (
             f"python {EVAL_SCRIPT} {eval_args} --out $OUT/eval.json --transcripts 2>&1 | tee $OUT/eval.log"
         )
-    if step == "rollouts":
-        return (
-            PREAMBLE
-            + VLLM_SERVE
-            + (
-                f"python3 {EVAL_SCRIPT} --backend openai --base_url http://localhost:8000/v1 {eval_args} "
-                "--out $OUT/rollouts.json --transcripts 2>&1 | tee $OUT/rollouts.log"
-            )
+    if step == "vllm":
+        return PREAMBLE + (
+            f"VLLM_LOG=$OUT/vllm.log bash scripts/proactive_workspace/vllm_eval.sh {eval_args} "
+            "--out $OUT/eval.json --transcripts 2>&1 | tee $OUT/eval.log"
+        )
+    if step == "train":
+        return PREAMBLE + (
+            f"python {SELF_DISTILL_SCRIPT} {eval_args} --output_dir=$OUT/checkpoint 2>&1 | tee $OUT/train.log"
         )
     raise ValueError(f"unknown step {step!r}; pick one of {', '.join(FLAVORS)}")
 
@@ -109,6 +100,7 @@ def build_job(
         "-e", f"OUT={OUTPUTS}/ft-gpt-oss/{run}",
         "-e", f"PYTHONPATH={CHECKOUT}",
         "-e", "PYTHONUNBUFFERED=1",
+        "-e", "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True",
         "-v", f"{checkout}:{CHECKOUT}:ro",
         "-v", f"hf://buckets/{bucket}:{OUTPUTS}",
         IMAGES[step],
