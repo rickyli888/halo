@@ -119,6 +119,16 @@ def _resolve_router_logits_flag(model: nn.Module, explicit: bool | None, router_
     return True if requested else None
 
 
+def _fused_loss_chunk_mem_const(rows: int, vocab_size: int, hidden_size: int) -> int:
+    """Liger's ``chunk_mem_const`` that sizes the fused loss's chunks at most :func:`logit_chunk_rows` rows. Liger's
+    default splits every call into about ``vocab / hidden`` chunks, each reading the whole head weight, so a short
+    sequence re-read the weight dozens of times for a few rows each. Liger rounds a chunk up to a power of two, so the
+    budget is rounded down to one first, and the floor keeps every chunk inside it."""
+    budget_rows = 1 << (logit_chunk_rows(vocab_size).bit_length() - 1)
+    chunks = max(1, -(-rows // budget_rows))
+    return max(1, vocab_size // (hidden_size * chunks))
+
+
 def _fused_causal_lm_loss(
     model: nn.Module, transform, hidden_states: torch.Tensor, labels, shift_labels, kwargs: dict
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
@@ -138,6 +148,10 @@ def _fused_causal_lm_loss(
     if transform.logit_scale is not None:
         fused_hidden_states = fused_hidden_states * transform.logit_scale
     weight, _ = transform.kept_rows(model.lm_head.weight, None)
+    kwargs.setdefault(
+        "chunk_mem_const",
+        _fused_loss_chunk_mem_const(fused_hidden_states.shape[:-1].numel(), weight.shape[0], weight.shape[-1]),
+    )
     result = LigerForCausalLMLoss(
         hidden_states=fused_hidden_states,
         lm_head_weight=weight,
