@@ -482,8 +482,9 @@ def _dpo(args: argparse.Namespace) -> None:
     the shortest passing answer is chosen, and the failing answer that meets the most constraints is rejected, the
     one closest in length to the chosen on a tie, so a pair differs in the constraints it breaks more than in
     length. ``--cut_off_rejected`` adds, per such task, a pair rejecting an answer cut off at the token limit that
-    breaks a constraint (one with no answer text at all would be dropped by the trainer). ``--max_pairs`` keeps every
-    cut-off pair and a seeded draw of the rest."""
+    breaks a constraint (one with no answer text at all would be dropped by the trainer). ``--max_pair_chars`` drops a
+    pair whose prompt and longer reply (answer and reasoning) run past that many characters, as the trainer forwards
+    both replies padded to the longer one. ``--max_pairs`` keeps every cut-off pair and a seeded draw of the rest."""
     answers = answers_by_task(args.answers)
     near_misses, cut_offs = [], []
 
@@ -524,6 +525,17 @@ def _dpo(args: argparse.Namespace) -> None:
             if cut_off:
                 reward, rejected = max(cut_off, key=lambda candidate: candidate[0])
                 cut_offs.append(pair(task, chosen, rejected, reward, "cut_off"))
+    if args.max_pair_chars is not None:
+
+        def fits(row: dict) -> bool:
+            replies = (
+                len(turn["content"]) + len(turn.get("reasoning_content", ""))
+                for turn in (row["chosen"][-1], row["rejected"][-1])
+            )
+            return len(row["prompt"][-1]["content"]) + max(replies) <= args.max_pair_chars
+
+        cut_offs = [row for row in cut_offs if fits(row)]
+        near_misses = [row for row in near_misses if fits(row)]
     if args.max_pairs is not None and len(cut_offs) + len(near_misses) > args.max_pairs:
         drawn = random.Random(args.seed).sample(near_misses, max(args.max_pairs - len(cut_offs), 0))
         kept = {id(row) for row in drawn}
@@ -686,6 +698,7 @@ def build_parser() -> argparse.ArgumentParser:
     dpo.add_argument(
         "--cut_off_rejected", action="store_true", help="add pairs rejecting an answer cut off at the token limit"
     )
+    dpo.add_argument("--max_pair_chars", type=int, help="drop pairs whose prompt and longer reply run past this")
     dpo.add_argument("--max_pairs", type=int, help="keep every cut-off pair and a seeded draw of the near misses")
     dpo.add_argument("--seed", type=int, default=0)
     dpo.add_argument("--out", type=Path, required=True)

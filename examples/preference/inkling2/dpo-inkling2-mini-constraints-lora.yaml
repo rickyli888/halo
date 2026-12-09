@@ -1,0 +1,57 @@
+# Inkling-2-Mini: LoRA DPO on one GPU on its own answers to constraint-following tasks (4-8 checkable rules over a
+# scraped page). Rows come from `scripts/constraint_following/cli.py dpo --reasoning_effort low --with_reasoning
+# --cut_off_rejected --max_pairs 500` over Mini's K=8 rollouts at reasoning effort low: per task the shortest answer
+# that meets every rule is chosen, against the failing answer that meets the most rules (a near miss) or an answer
+# cut off at the 4,096-token limit while still reasoning. Both sides keep their reasoning under `reasoning_content`
+# and render at `reasoning_effort: low`, the level they were sampled and are evaluated at.
+# `loss_type: [sigmoid, sft]` adds an SFT term on the chosen reply beside the preference term (RPO-style), which keeps
+# the chosen log-probs from sliding while the margin grows. With `use_peft` the reference is the base with the adapter
+# off, so no second model loads. LoRA stays on attention: vLLM serves the release's NVFP4 experts, which an expert
+# adapter would need re-quantizing into; the adapter merges with merge_peft_adapters.py --streaming.
+# `dataset` points at the in-repo placeholder pairs; a run points it at the built rows.
+# Launch:
+#   CUDA_VISIBLE_DEVICES=0 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python scripts/training/preference/dpo.py <this config>
+# agent-docs/models/inkling2.md#inkling-2-mini
+
+# --- Model ---
+model_name_or_path: thinkingmachines/Inkling-2-Mini
+pad_token: "<|endoftext|>"  # the release's tokenizer names no pad (nor eos) token
+moe_balancing: none  # the experts are frozen, so there is no routing to balance
+
+# --- LoRA (r32 on the text tower's attention, the vision tower's also names q/k/v_proj) ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_dropout: 0.0
+lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
+
+# --- Dataset ---
+dataset:
+- scripts/constraint_following/sample/dpo.jsonl
+reasoning_effort_field: reasoning_effort
+test_size: 0.02
+dataset_num_proc: 16
+
+# --- DPO ---
+beta: 0.1
+loss_type: [sigmoid, sft]
+loss_weights: [1.0, 0.2]
+max_length: 8192  # every pair's longer side runs to about 7.1k tokens at most
+
+# --- Training ---
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+gradient_checkpointing_kwargs:
+  use_reentrant: true
+learning_rate: 1.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 3
+num_train_epochs: 1.0
+
+# --- Checkpointing & eval ---
+output_dir: checkpoints/inkling2-mini-constraints-dpo-lora
+save_strategy: epoch
+save_only_model: true
+eval_strategy: epoch
+logging_steps: 1

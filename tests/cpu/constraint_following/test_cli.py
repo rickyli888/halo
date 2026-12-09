@@ -197,6 +197,25 @@ def test_dpo_adds_cut_off_pairs_and_keeps_them_under_the_pair_cap(tmp_path):
     ] == [("cut_off", "a", "The budget, and then"), "near_miss"]
 
 
+def test_dpo_drops_pairs_whose_longer_reply_runs_past_the_character_cap(tmp_path):
+    tasks_path, answers, out = tmp_path / "tasks.jsonl", tmp_path / "answers.jsonl", tmp_path / "dpo.jsonl"
+    cli.write_jsonl(tasks_path, [rule_task("short").to_dict(), rule_task("long").to_dict()])
+    cli.write_jsonl(
+        answers,
+        [
+            {"task_id": "short", "response": "the budget passed.", "finish_reason": "stop"},
+            {"task_id": "short", "response": "The budget passed.", "finish_reason": "stop"},
+            {"task_id": "long", "response": "the budget passed.", "finish_reason": "stop"},
+            {"task_id": "long", "response": "The budget passed" + " and more" * 20 + ".", "finish_reason": "stop"},
+        ],
+    )
+    cap = len("Summarize.") + len("The budget passed.")
+    cli.main(
+        ["dpo", "--tasks", str(tasks_path), "--answers", str(answers), "--out", str(out), "--max_pair_chars", str(cap)]
+    )
+    assert [row["task_id"] for row in cli.read_jsonl(out)] == ["short"]
+
+
 def test_grpo_adds_the_all_pass_bonus_and_mixed_only_drops_groups_without_a_pass(tmp_path):
     tasks_path, answers, out = tmp_path / "tasks.jsonl", tmp_path / "answers.jsonl", tmp_path / "grpo.jsonl"
     cli.write_jsonl(tasks_path, [rule_task("mixed").to_dict(), rule_task("no_pass").to_dict()])
