@@ -1271,6 +1271,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--fresh_seed", action="store_true", help="draw a random seed and print it")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--labels", nargs="+", choices=LABELS, help="keep only these labels' scenarios")
     parser.add_argument(
         "--notification_hint",
         action="store_true",
@@ -1279,6 +1280,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parser.parse_args(argv)
     seed = secrets.randbelow(10**6) + 1 if args.fresh_seed else args.seed
     scenarios = build_scenarios(args.split, args.count, seed)
+    if args.labels:
+        scenarios = [scenario for scenario in scenarios if scenario["gold"]["label"] in args.labels]
     if args.notification_hint:
         scenarios = [
             {**scenario, "gold": {**scenario["gold"], "hint": NOTIFICATION_HINT}}

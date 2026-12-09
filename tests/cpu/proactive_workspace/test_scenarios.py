@@ -99,5 +99,17 @@ def test_notification_hint_keeps_only_notifications_with_the_process_hint(tmp_pa
     assert {item["gold"]["hint"] for item in items} == {NOTIFICATION_HINT}
 
 
+def test_labels_keeps_only_those_labels_in_the_split_order(tmp_path):
+    every, some = tmp_path / "all.jsonl", tmp_path / "some.jsonl"
+    scenarios.main(["--split", "train", "--count", "60", "--seed", "3", "--out", str(every)])
+    scenarios.main(
+        ["--split", "train", "--count", "60", "--seed", "3", "--labels", "FLAG", "HOLD", "--out", str(some)]
+    )
+    rows = [json.loads(line) for line in every.read_text().splitlines()]
+    assert some.read_text().splitlines() == [
+        json.dumps(row) for row in rows if row["gold"]["label"] in ("FLAG", "HOLD")
+    ]
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

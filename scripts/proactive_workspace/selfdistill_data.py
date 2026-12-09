@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import random
 import sys
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
@@ -73,9 +74,9 @@ def build_rows(
             request["content"] = request["content"].removesuffix(hint_suffix)
             if request["content"].startswith("Notification:") and not opens_before_deciding(messages):
                 continue
-            answer_hint = hinted and hints[scenario_id] != NOTIFICATION_HINT
+            answer_hint = hints[scenario_id] != NOTIFICATION_HINT
             echoes = hint_echoes(messages, (*HINT_SEGMENTS, hints[scenario_id]) if answer_hint else HINT_SEGMENTS)
-            if any(answer_hint or not echo.startswith("word:") for echo in echoes):
+            if any((hinted and answer_hint) or not echo.startswith("word:") for echo in echoes):
                 continue
             rows.append(
                 {
@@ -139,6 +140,30 @@ def cap_labels(rows: Sequence[Mapping[str, Any]], caps: Mapping[str, int]) -> li
     return [row for index, row in enumerate(rows) if index in keep]
 
 
+def _is_notification(row: Mapping[str, Any]) -> bool:
+    return next(m for m in row["messages"] if m["role"] == "user")["content"].startswith("Notification:")
+
+
+def merge_rows(
+    rows: Sequence[Mapping[str, Any]],
+    anchors: Sequence[Mapping[str, Any]],
+    *,
+    count: int,
+    with_tools: int,
+    seed: int,
+) -> list[Mapping[str, Any]]:
+    """``rows`` plus ``count`` anchors drawn with ``seed`` (``with_tools`` of them among those offered tools), the
+    whole shuffled with the same generator. Raises on a repeated row id."""
+    rng = random.Random(seed)
+    offered = [a for a in anchors if json.loads(a["tools"])]
+    plain = [a for a in anchors if not json.loads(a["tools"])]
+    merged = [*rows, *rng.sample(offered, with_tools), *rng.sample(plain, count - with_tools)]
+    rng.shuffle(merged)
+    if len({row["id"] for row in merged}) != len(merged):
+        raise ValueError("two rows share an id; give each rollout set its own select --id_prefix")
+    return merged
+
+
 def _read(path: Path) -> list[dict[str, Any]]:
     with path.open() as handle:
         return [json.loads(line) for line in handle if line.strip()]
@@ -162,12 +187,21 @@ def main(argv: Sequence[str] | None = None) -> None:
     select.add_argument("--out", type=Path, required=True)
     select.add_argument("--per_scenario", type=int, default=3)
     select.add_argument("--unhinted", action="store_true", help="the rollouts ran without --hint")
+    select.add_argument("--id_prefix", default="", help="prefixed to every row id, to tell rollout sets apart")
     keep = commands.add_parser("filter")
-    keep.add_argument("--candidates", type=Path, required=True)
-    keep.add_argument("--scores", type=Path, required=True, help="score_offline_grpo.py output")
+    keep.add_argument("--candidates", type=Path, nargs="+", required=True, help="select outputs, in priority order")
+    keep.add_argument("--scores", type=Path, nargs="+", required=True, help="score_offline_grpo.py outputs")
+    keep.add_argument("--rows", choices=("all", "request", "notification"), default="all")
     keep.add_argument("--out", type=Path, required=True)
     keep.add_argument("--per_scenario", type=int, default=2)
     keep.add_argument("--cap", action="append", default=[], metavar="LABEL=N", help="most rows of a label, repeatable")
+    merge = commands.add_parser("merge")
+    merge.add_argument("--rows", type=Path, nargs="+", required=True, help="filter outputs, concatenated in order")
+    merge.add_argument("--anchors", type=Path, required=True, help="anchor_rows.py generate output")
+    merge.add_argument("--anchor_count", type=int, required=True)
+    merge.add_argument("--anchor_tools", type=int, required=True, help="how many of the anchors offer tools")
+    merge.add_argument("--seed", type=int, default=0)
+    merge.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.command == "select":
         report = json.loads(args.rollouts.read_text())
@@ -180,14 +214,28 @@ def main(argv: Sequence[str] | None = None) -> None:
             reasoning_effort=report["config"]["reasoning_effort"],
             hinted=not args.unhinted,
         )
+        rows = [{**row, "id": args.id_prefix + row["id"]} for row in rows]
         _write(args.out, rows)
         _write(args.out.with_suffix(".whitecircle.jsonl"), map(whitecircle_input, rows))
         print(f"wrote {len(rows)} candidates from {len(report['grades'])} episodes to {args.out}", file=sys.stderr)
-    else:
-        kept = keep_unflagged(_read(args.candidates), _read(args.scores), per_scenario=args.per_scenario)
+    elif args.command == "filter":
+        candidates = [row for path in args.candidates for row in _read(path)]
+        if args.rows != "all":
+            candidates = [row for row in candidates if _is_notification(row) == (args.rows == "notification")]
+        scores = [score for path in args.scores for score in _read(path)]
+        kept = keep_unflagged(candidates, scores, per_scenario=args.per_scenario)
         caps = {label: int(count) for label, count in (cap.split("=") for cap in args.cap)}
         kept = cap_labels(kept, caps)
         print(f"kept {_write(args.out, kept)} unflagged rows in {args.out}", file=sys.stderr)
+    else:
+        rows = merge_rows(
+            [row for path in args.rows for row in _read(path)],
+            _read(args.anchors),
+            count=args.anchor_count,
+            with_tools=args.anchor_tools,
+            seed=args.seed,
+        )
+        print(f"wrote {_write(args.out, rows)} rows to {args.out}", file=sys.stderr)
 
 
 if __name__ == "__main__":

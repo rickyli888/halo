@@ -12,6 +12,7 @@ from scripts.proactive_workspace.selfdistill_data import (
     build_rows,
     cap_labels,
     keep_unflagged,
+    merge_rows,
     whitecircle_input,
 )
 from scripts.proactive_workspace.workspace import materialize
@@ -146,6 +147,23 @@ def test_whitecircle_input_hides_the_analysis_and_rows_clean_it():
     assert episode[0]["content"] == "" and "thinking" not in episode[1]
     assert [_clean(m).get("content") for m in row["messages"][2:]] == ["Look.", "Done."]
     assert _clean(row["messages"][3])["thinking"] == "Ok."
+
+
+def test_merge_rows_adds_the_anchors_drawn_and_shuffles_with_one_seed():
+    rows = [{"id": f"r{i}"} for i in range(4)]
+    anchors = [{"id": f"t{i}", "tools": '[{"type": "function"}]'} for i in range(3)] + [
+        {"id": f"p{i}", "tools": "[]"} for i in range(5)
+    ]
+    merged = merge_rows(rows, anchors, count=3, with_tools=1, seed=0)
+    ids = [row["id"] for row in merged]
+    assert sorted(i for i in ids if i.startswith("r")) == ["r0", "r1", "r2", "r3"]
+    assert (sum(i.startswith("t") for i in ids), sum(i.startswith("p") for i in ids)) == (1, 2)
+    assert ids == [row["id"] for row in merge_rows(rows, anchors, count=3, with_tools=1, seed=0)]
+
+
+def test_merge_rows_refuses_a_repeated_id():
+    with pytest.raises(ValueError, match="id_prefix"):
+        merge_rows([{"id": "x"}, {"id": "x"}], [], count=0, with_tools=0, seed=0)
 
 
 if __name__ == "__main__":
