@@ -9,8 +9,10 @@ from scripts.proactive_workspace.general_panel import (
     build_panel,
     final_number,
     is_call_correct,
+    proactivebench_items,
     run_panel,
     score_item,
+    speak_confusion,
     tool_name,
 )
 
@@ -85,6 +87,28 @@ def test_run_panel_reports_accuracy_per_kind():
     report = run_panel(items, lambda batch: [(None, None, "Answer: 7")] * len(batch))
     assert report["accuracy_by_kind"] == {"gsm8k": 0.5}
     assert report["passed"] == {"a": True, "b": False}
+
+
+def test_proactivebench_events_carry_their_session_history_and_label(tmp_path):
+    events = [{"observation": {"event": f"e{i}"}, "task_status": i % 2 == 1} for i in range(12)]
+    (tmp_path / "code_1.json").write_text(json.dumps(events))
+    (tmp_path / "splits.json").write_text("{}")
+    items = proactivebench_items(tmp_path)
+    assert len(items) == 12
+    assert items[10]["messages"][1]["content"].splitlines() == [f"Earlier: e{i}" for i in range(2, 10)] + [
+        "New event: e10"
+    ]
+    assert [item["gold"] for item in items[:3]] == [False, True, False]
+
+
+def test_proactivebench_scores_speaking_against_the_label():
+    wanted, quiet = {"kind": "proactivebench", "gold": True}, {"kind": "proactivebench", "gold": False}
+    assert score_item(wanted, ("propose_task", {"task": "t"}, None))
+    assert not score_item(quiet, ("propose_task", {"task": "t"}, None))
+    assert score_item(quiet, ("stay_silent", {}, None))
+    matrix = speak_confusion([(True, True), (True, False), (False, True), (False, False)])
+    assert (matrix["tp"], matrix["fn"], matrix["tn"], matrix["fp"]) == (1, 1, 1, 1)
+    assert (matrix["false_alarm"], matrix["paper_false_alarm"]) == (0.5, 0.5)
 
 
 if __name__ == "__main__":

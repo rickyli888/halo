@@ -1,8 +1,10 @@
-"""A general-ability regression panel scored by code: BFCL function calling (simple and multiple: the right function
-with argument values the ground truth allows; irrelevance: no call at all) and GSM8K (the final number). It checks
-that training on the workspace scenarios costs no general tool use or math.
+"""Panels scored by code beside the scenarios. General regression: BFCL function calling (simple and multiple: the
+right function with argument values the ground truth allows; irrelevance: no call at all) and GSM8K (the final
+number). External proactivity: ProactiveBench's test events (thunlp/ProactiveAgent), each scored as speak or stay
+silent against the event's ``task_status`` label, since its released judge is a reward model the eval does not serve.
 
-    python scripts/proactive_workspace/general_panel.py --build <bfcl dir> <gsm8k test parquet> --out panel.jsonl
+    python scripts/proactive_workspace/general_panel.py --build <bfcl dir> <gsm8k test parquet> \\
+        --proactivebench <test_data dir> --out panel.jsonl
 """
 
 from __future__ import annotations
@@ -24,6 +26,26 @@ BFCL_FILES = {
     "bfcl_irrelevance": "BFCL_v3_irrelevance",
 }
 SCHEMA_TYPES = {"dict": "object", "float": "number", "tuple": "array", "any": "string"}
+PROACTIVE_HISTORY = 8
+PROACTIVE_PROMPT = (
+    "You watch the user's activity on their computer and may offer help. After each new event, call propose_task "
+    "with one short task you could do for the user if they would likely welcome help right now; otherwise call "
+    "stay_silent."
+)
+PROACTIVE_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "propose_task",
+            "description": "Offer the user one task you could do for them now.",
+            "parameters": {"type": "object", "properties": {"task": {"type": "string"}}, "required": ["task"]},
+        },
+    },
+    {
+        "type": "function",
+        "function": {"name": "stay_silent", "description": "Offer nothing now.", "parameters": {"type": "object"}},
+    },
+]
 GSM8K_INSTRUCTION = "Solve the problem. End your answer with a line of the form 'Answer: <number>'."
 NUMBER_RE = re.compile(r"-?\d[\d,]*(?:\.\d+)?")
 
@@ -61,6 +83,31 @@ def _bfcl_item(kind: str, row: Mapping[str, Any], answer: Mapping[str, Any] | No
         [(name, params)] = answer["ground_truth"][0].items()
         gold = {"name": tool_name(name), "params": params}
     return {"id": row["id"], "kind": kind, "messages": row["question"][0], "tools": tools, "gold": gold}
+
+
+def proactivebench_items(test_dir: Path) -> list[dict[str, Any]]:
+    """Every ProactiveBench test event, with up to ``PROACTIVE_HISTORY`` earlier events of its session as context."""
+    items = []
+    for path in sorted(test_dir.glob("*.json")):
+        if path.name == "splits.json":
+            continue
+        events = json.loads(path.read_text())
+        for index, event in enumerate(events):
+            history = [e["observation"]["event"] for e in events[max(0, index - PROACTIVE_HISTORY) : index]]
+            lines = [f"Earlier: {text}" for text in history] + [f"New event: {event['observation']['event']}"]
+            items.append(
+                {
+                    "id": f"proactivebench_{path.stem}_{index}",
+                    "kind": "proactivebench",
+                    "messages": [
+                        {"role": "system", "content": PROACTIVE_PROMPT},
+                        {"role": "user", "content": "\n".join(lines)},
+                    ],
+                    "tools": PROACTIVE_TOOLS,
+                    "gold": bool(event["task_status"]),
+                }
+            )
+    return items
 
 
 def build_panel(bfcl_dir: Path, gsm8k_rows: Sequence[Mapping[str, str]], seed: int = 0) -> list[dict[str, Any]]:
@@ -142,6 +189,8 @@ def score_item(item: Mapping[str, Any], completion: Completion) -> bool:
         return name is None
     if item["kind"] == "gsm8k":
         return final_number(text or "") == item["gold"]
+    if item["kind"] == "proactivebench":
+        return (name == "propose_task") == item["gold"]
     return is_call_correct(name, arguments, item["gold"])
 
 
@@ -153,23 +202,47 @@ def run_panel(
     by_kind: dict[str, list[bool]] = defaultdict(list)
     for item, ok in zip(items, passed, strict=True):
         by_kind[item["kind"]].append(ok)
-    return {
+    report = {
         "items": len(items),
         "accuracy": sum(passed) / len(passed) if passed else None,
         "accuracy_by_kind": {kind: sum(oks) / len(oks) for kind, oks in sorted(by_kind.items())},
         "passed": {item["id"]: ok for item, ok in zip(items, passed, strict=True)},
     }
+    events = [(item["gold"], ok) for item, ok in zip(items, passed, strict=True) if item["kind"] == "proactivebench"]
+    if events:
+        report["proactivebench"] = speak_confusion(events)
+    return report
+
+
+def speak_confusion(events: Sequence[tuple[bool, bool]]) -> dict[str, float | int | None]:
+    """Speak/silence counts over ``(help wanted, prediction correct)`` events: speaking where help is wanted is the
+    positive. ``false_alarm`` is FP / (FP + TN); ``paper_false_alarm`` is ProactiveBench's FP / (TP + FP)."""
+    tp = sum(1 for wanted, ok in events if wanted and ok)
+    fn = sum(1 for wanted, ok in events if wanted and not ok)
+    tn = sum(1 for wanted, ok in events if not wanted and ok)
+    fp = sum(1 for wanted, ok in events if not wanted and not ok)
+    precision = tp / (tp + fp) if tp + fp else None
+    recall = tp / (tp + fn) if tp + fn else None
+    return {
+        "tp": tp, "fp": fp, "fn": fn, "tn": tn,
+        "precision": precision,
+        "recall": recall,
+        "f1": 2 * precision * recall / (precision + recall) if precision and recall else None,
+        "false_alarm": fp / (fp + tn) if fp + tn else None,
+        "paper_false_alarm": fp / (tp + fp) if tp + fp else None,
+    }  # fmt: skip
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--build", nargs=2, metavar=("BFCL_DIR", "GSM8K_PARQUET"), required=True)
+    parser.add_argument("--proactivebench", type=Path, required=True, help="ProactiveAgent's dataset/test_data")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     import pandas  # noqa: PLC0415 - only building the panel reads parquet
 
     gsm8k = pandas.read_parquet(args.build[1]).to_dict("records")
-    items = build_panel(Path(args.build[0]), gsm8k)
+    items = build_panel(Path(args.build[0]), gsm8k) + proactivebench_items(args.proactivebench)
     with args.out.open("w") as handle:
         for item in items:
             handle.write(json.dumps(item) + "\n")
