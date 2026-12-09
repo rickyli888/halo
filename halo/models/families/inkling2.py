@@ -30,6 +30,7 @@ from halo.models.attention.inkling2_relative_flex import (
     uses_inkling2_recompute_cache,
 )
 from halo.models.gradient_checkpointing import active_recompute_scope, fits_device_memory, patch_layer_forward
+from halo.models.introspection.module_tree import CAPTURABLE_BACKBONE_ATTR
 from halo.models.introspection.param_roles import FP32_INTERLAYER_RESIDUAL_ATTR
 from halo.models.kernel_warmups import register_kernel_warmup
 from halo.models.segment_markers import positions_restart
@@ -695,3 +696,10 @@ def apply_inkling2_patches() -> None:
     # FSDP2 wrap's forward-input cast would round them to the run dtype at every looped layer, so it is left off.
     for name in ("SlidingLoopDecoderLayer", "FullLoopDecoderLayer"):
         setattr(getattr(inkling2_loop_modeling, f"Inkling2Loop{name}"), FP32_INTERLAYER_RESIDUAL_ATTR, True)
+    for backbone in (
+        inkling2_modeling.Inkling2Model,
+        inkling2_modeling.Inkling2TextModel,
+        inkling2_loop_modeling.Inkling2LoopModel,
+        inkling2_loop_modeling.Inkling2LoopTextModel,
+    ):
+        setattr(backbone, CAPTURABLE_BACKBONE_ATTR, True)
