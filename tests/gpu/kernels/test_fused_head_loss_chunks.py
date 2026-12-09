@@ -1,7 +1,6 @@
 #!/usr/bin/env python
 """The fused causal-LM loss on Gemma 4's softcapped 262144 x 2816 head: its logits chunks against the byte budget and
-against Liger's default chunking, read off the kernel's own launches, and its head gradient summed in fp32 against an
-fp32 eager head, closer than Liger's bf16 sum over the same chunks."""
+against Liger's default chunking, read off the kernel's own launches, and its loss against the eager head's."""
 
 import types
 from unittest.mock import patch
@@ -15,13 +14,14 @@ from halo.kernels.logprobs import LABEL_IGNORE_INDEX
 from halo.model_loading.liger import cross_entropy
 from halo.models.head_transform import HeadTransform
 from tests.common.harness import gpu_test_main, record_check
-from tests.common.numerics import fro_rel_err
 from tests.common.rank_log import log
 
 VOCAB, HIDDEN, SOFTCAP = 262144, 2816, 30.0
 # Rows per launch: the budget's 512 rows of 512 KiB each, up to the length where Liger's own chunks reach that size.
 EXPECTED_CHUNKS = {1024: 2, 4096: 8, 16384: 32, 32768: 64}
-GRADIENT_ROWS = 4096
+LOSS_ROWS = 4096
+# Logits of about 30, Gemma 4's cap, from unit hidden states and 0.02-scale head rows.
+LOGIT_REACH = 28.0
 
 
 class _ChunkRecorder:
@@ -84,42 +84,26 @@ def test_chunks_stay_within_the_budget_and_never_below_ligers_default():
         )
 
 
-def _fp32_head_gradient(model, hidden, labels) -> tuple[torch.Tensor, torch.Tensor]:
-    weight = model.lm_head.weight.detach().float().requires_grad_()
-    logits = hidden.detach().float().view(-1, HIDDEN) @ weight.T
-    logits = SOFTCAP * torch.tanh(logits / SOFTCAP)
+def _eager_loss(model, hidden, labels, softcap: float | None) -> torch.Tensor:
+    # bf16 logits, as the kernel's GEMM writes them, then fp32.
+    logits = (hidden.detach().view(-1, HIDDEN) @ model.lm_head.weight.detach().T).float()
+    if softcap is not None:
+        logits = softcap * torch.tanh(logits / softcap)
     targets = F.pad(labels, (0, 1), value=LABEL_IGNORE_INDEX)[:, 1:].reshape(-1)
-    loss = F.cross_entropy(logits, targets, ignore_index=LABEL_IGNORE_INDEX)
-    loss.backward()
-    return loss.detach(), weight.grad
+    return F.cross_entropy(logits, targets, ignore_index=LABEL_IGNORE_INDEX)
 
 
-def test_the_head_gradient_sums_in_fp32():
-    """At Liger's default chunk count, so only the accumulator's dtype differs from Liger's bf16 sum."""
+def test_the_loss_is_the_softcapped_heads():
+    """Hidden states scaled so the logits reach the cap, where an uncapped loss differs."""
     generator = torch.Generator(device="cuda").manual_seed(1)
     model = _head(generator)
-    hidden, labels = _batch(GRADIENT_ROWS, generator)
-    reference_loss, reference_grad = _fp32_head_gradient(model, hidden, labels)
-    default_chunk_bytes = GRADIENT_ROWS // 64 * VOCAB * torch.bfloat16.itemsize
-    errors = {}
-    for accumulation in ("fp32", "bf16"):
-        model.lm_head.weight.grad = None
-        with patch.object(cross_entropy, "FLCE_CHUNK_BYTES", default_chunk_bytes):
-            if accumulation == "fp32":
-                losses = []
-                chunks = _recorded_chunks(lambda: losses.append(_fused_loss(model, hidden, labels)))
-                losses[0].backward()
-                loss = losses[0].detach()
-            else:
-                shifted = F.pad(labels, (0, 1), value=LABEL_IGNORE_INDEX)[:, 1:].reshape(-1)
-                liger_fused_linear_cross_entropy(
-                    hidden.view(-1, HIDDEN), model.lm_head.weight, shifted, softcap=SOFTCAP
-                ).backward()
-        errors[accumulation] = fro_rel_err(model.lm_head.weight.grad, reference_grad)
-    log(f"  head gradient against fp32: {errors}; loss {loss.item():.6f} against {reference_loss.item():.6f}")
-    assert len(chunks) == 64, f"premise: {len(chunks)} chunks, want Liger's default 64"
-    assert abs(loss - reference_loss) <= 1e-3 * reference_loss, "the fused loss differs from the fp32 eager head's"
-    assert errors["fp32"] < errors["bf16"], f"the head gradient is no closer than a bf16 sum: {errors}"
+    hidden, labels = _batch(LOSS_ROWS, generator)
+    hidden = (hidden.detach() * LOGIT_REACH).requires_grad_()
+    loss = _fused_loss(model, hidden, labels).detach()
+    reference, uncapped = (_eager_loss(model, hidden, labels, cap) for cap in (SOFTCAP, None))
+    log(f"  loss {loss.item():.6f} against the eager head's {reference.item():.6f}, uncapped {uncapped.item():.6f}")
+    assert abs(uncapped - reference) > 100 * 1e-4 * reference, "premise: the cap does not move the loss"
+    assert abs(loss - reference) <= 1e-4 * reference, "the fused loss differs from the eager head's"
 
 
 @gpu_test_main(exact_world_size=1, prefix="fused_head_loss_chunks")
@@ -130,7 +114,7 @@ def run(ctx) -> dict:
         "chunks_stay_within_the_budget_and_never_below_ligers_default",
         test_chunks_stay_within_the_budget_and_never_below_ligers_default,
     )
-    record_check(checks, "the_head_gradient_sums_in_fp32", test_the_head_gradient_sums_in_fp32)
+    record_check(checks, "the_loss_is_the_softcapped_heads", test_the_loss_is_the_softcapped_heads)
     return {"checks": checks}
 
 

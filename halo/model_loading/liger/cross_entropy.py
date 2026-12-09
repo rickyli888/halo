@@ -137,8 +137,8 @@ def _fused_causal_lm_loss(
     model: nn.Module, transform, hidden_states: torch.Tensor, labels, shift_labels, kwargs: dict
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """The fused loss and token accuracy over the kept hidden states: the logit scale folded onto them, the head cut
-    to the kept vocabulary, the softcap applied by the kernel to each fp32 logit, the head's gradient summed in fp32
-    over logits chunks of at most :data:`FLCE_CHUNK_BYTES`."""
+    to the kept vocabulary, the softcap applied by the kernel to each fp32 logit, over logits chunks of at most
+    :data:`FLCE_CHUNK_BYTES`."""
     if getattr(model.lm_head, "bias", None) is not None:
         raise ValueError(
             f"Liger fused_linear_cross_entropy computes logits from lm_head.weight alone, but "
@@ -159,7 +159,8 @@ def _fused_causal_lm_loss(
         labels=labels,
         shift_labels=shift_labels,
         final_logit_softcapping=transform.softcap,
-        accum_dtype=torch.float32,
+        # The head gradient sums in bf16, Liger's default: an fp32 sum holds a vocab x hidden fp32 buffer through the
+        # loss (2.75 GiB on Gemma 4) for a gradient about 2% closer to an fp32 head's.
         chunk_mem_const=_resolve_chunk_mem_const(
             fused_hidden_states.numel() // weight.shape[-1], weight, fused_hidden_states.element_size()
         ),
