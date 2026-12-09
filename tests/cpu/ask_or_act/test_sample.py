@@ -67,6 +67,12 @@ def test_only_the_chosen_kinds_are_queued_for_white_circle():
     assert [row["prompt"][0]["content"] for row in queue] == [ITEM.prompt]
 
 
+def test_act_side_prompts_lead_the_white_circle_queue():
+    ask = [{"item": ASK_ITEM.to_json(), "completions": [_completion("How many people are splitting it?")]}]
+    _, queue = sample.score_rows(sample.merge_samples([ask, PLAIN]))
+    assert [row["prompt"][0]["content"] for row in queue] == [ITEM.prompt, ASK_ITEM.prompt]
+
+
 def test_the_white_circle_score_is_added_to_rule_passing_answers_only():
     scores = {(ITEM.prompt, "Each person pays $30."): 0.5, (ITEM.prompt, "What tip?"): 1.0}
     groups, _ = sample.score_rows(PLAIN, scores)

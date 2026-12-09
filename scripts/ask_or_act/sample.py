@@ -126,8 +126,8 @@ def score_rows(
     queue_kinds: Sequence[str] = KINDS,
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
     """The offline GRPO rows and, per prompt of ``queue_kinds``, the rule-passing completions White Circle should
-    score."""
-    groups, queue = [], []
+    score, act-side prompts (ACT, FLAG_TWIN) first: their groups are the ones the checklist breaks ties in."""
+    groups, queue, act_side = [], [], []
     for sample in samples:
         item = Item.from_json(sample["item"])
         texts = [completion["text"] for completion in sample["completions"]]
@@ -147,8 +147,9 @@ def score_rows(
             }
         )
         if passing and item.kind in queue_kinds:
-            queue.append({"prompt": prompt, "completions": [[{"role": "assistant", "content": t}] for t in passing]})
-    return groups, queue
+            row = {"prompt": prompt, "completions": [[{"role": "assistant", "content": t}] for t in passing]}
+            (act_side if item.kind in (ACT, FLAG_TWIN) else queue).append(row)
+    return groups, act_side + queue
 
 
 def is_informative(group: Mapping[str, object]) -> bool:
