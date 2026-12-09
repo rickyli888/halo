@@ -1,11 +1,13 @@
 """The ``inkling2_relative_flex`` attention: Inkling 2's attention layers with the relative logits read per score at
 their compact ``[batch, heads, q_len, rel_extent]`` size, the sinks applied from the softmax normalizer, and
 causality, the sliding window, padding and packed documents from each row's first keys. On CUDA in 16 bits the whole
-batch runs on the relative flash kernel (``HALO_INKLING2_RELATIVE_FLASH``); otherwise compiled FlexAttention runs one
-block mask per row. A KV-cache decode step runs the eager attention."""
+batch runs on the relative flash kernel (``HALO_INKLING2_RELATIVE_FLASH``), a full layer of unpacked rows with its far
+field on FA4 (``HALO_INKLING2_FAR_FIELD_FLASH``); otherwise compiled FlexAttention runs one block mask per row. A
+KV-cache decode step runs the eager attention."""
 
 from __future__ import annotations
 
+import itertools
 import logging
 from typing import NamedTuple
 
@@ -21,9 +23,11 @@ from halo.kernels.relative_flash_attention import (
     RowBounds,
     build_row_bounds,
     relative_flash_attention,
+    split_relative_flash_attention,
+    supports_far_field,
     supports_relative_flash_attention,
 )
-from halo.models.gradient_checkpointing import replay_slot
+from halo.models.gradient_checkpointing import active_recompute_scope, replay_slot
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +37,8 @@ INKLING2_RELATIVE_FLEX = "inkling2_relative_flex"
 # they are freed with the forward.
 _BLOCK_MASKS_ATTR = "_inkling2_relative_flex_block_masks"
 _ROW_BOUNDS_ATTR = "_inkling2_relative_flash_bounds"
+# Whether a ``position_ids``' rows restart at a document start: False marks rows that each hold one document.
+RESTARTS_ATTR = "_inkling2_restarts"
 
 # Inkling-2-Mini's are transformers' copies of Inkling 2's, classes of their own.
 _ATTENTION_CLASSES = (
@@ -95,6 +101,18 @@ def uses_relative_flash(
     )
 
 
+def uses_far_field_flash(query: torch.Tensor, position_bias: torch.Tensor) -> bool:
+    """Whether a full layer's call the relative flash kernel takes runs the keys past its relative extent on FA4.
+    Read per call, so a test or an A/B toggles without reinstalling."""
+    return env_flag("HALO_INKLING2_FAR_FIELD_FLASH", True) and supports_far_field(query, position_bias)
+
+
+def _holds_one_document_per_row(position_ids: torch.Tensor, padding_mask: torch.Tensor | None) -> bool:
+    """Known on the host, so a captured graph reads nothing: no padding mask, and positions marked as restarting
+    nowhere."""
+    return padding_mask is None and getattr(position_ids, RESTARTS_ATTR, None) is False
+
+
 def uses_inkling2_recompute_cache() -> bool:
     """Whether a training Inkling 2 layer call keeps work for its backward where the device has room: it runs without
     its checkpoint, or its first pass keeps its attention output and frozen expert GEMM outputs for the recompute.
@@ -111,7 +129,8 @@ def inkling2_backward_reserve(tokens: int, hidden: int) -> int:
 def _attention_replay(module: torch.nn.Module, query: torch.Tensor) -> dict | None:
     """The replay slot of this call's output and fp32 log-sum-exp, or None to run the forward kernel in both passes.
     The attention keeps first: per byte it saves the most recompute, so it leaves the plain reserve."""
-    if not uses_inkling2_recompute_cache():
+    # Outside a checkpoint, as in a direct call or the warm-up, the module may carry no config.
+    if not uses_inkling2_recompute_cache() or active_recompute_scope() is None:
         return None
     batch, heads, length, head_dim = query.shape
     nbytes = batch * heads * length * (head_dim * query.element_size() + 4)
@@ -262,9 +281,20 @@ def inkling2_relative_flex_attention(
         )
     if position_ids is None:
         position_ids = torch.arange(length, device=query.device).unsqueeze(0)
+        setattr(position_ids, RESTARTS_ATTR, False)
     if attention_mask is not None and attention_mask.dim() != 2:
         raise ValueError(f"{INKLING2_RELATIVE_FLEX} takes a 2D padding mask, got shape {tuple(attention_mask.shape)}.")
     if uses_relative_flash(query, key, value, position_bias):
+        if (
+            sliding_window is None
+            and _holds_one_document_per_row(position_ids, attention_mask)
+            and uses_far_field_flash(query, position_bias)
+        ):
+            bounds = _row_bounds(position_ids, None, extent, batch, length)
+            out = split_relative_flash_attention(
+                query, key, value, position_bias, sinks.squeeze(-1), bounds, scaling, _attention_replay(module, query)
+            )
+            return out, None
         bounds = _row_bounds(position_ids, attention_mask, sliding_window, batch, length)
         out = relative_flash_attention(
             query,
@@ -356,12 +386,15 @@ def warm_inkling2_relative_flex_kernels(
         return
     if device is None:
         device = torch.device(f"cuda:{torch.cuda.current_device()}")
-    flash_calls = 0
+    flash_calls = far_field_calls = 0
     for call in sorted(calls, key=str):
         span = max(call.extent, _TILE)
-        seq = 2 * span + 3  # past the relative extent (a sliding layer's window), off the tile edge; two documents
-        position_ids = torch.cat([torch.arange(span), torch.arange(seq - span)]).to(device).unsqueeze(0)
-        for records_grad in (True, False):
+        seq = 2 * span + 3  # past the relative extent (a sliding layer's window), off the tile edge
+        two_documents = torch.cat([torch.arange(span), torch.arange(seq - span)]).to(device).unsqueeze(0)
+        one_document = torch.arange(seq, device=device).unsqueeze(0)
+        setattr(one_document, RESTARTS_ATTR, False)
+        layouts = [two_documents] if call.window is not None else [two_documents, one_document]
+        for position_ids, records_grad in itertools.product(layouts, (True, False)):
             # Laid out as the layers' projections emit them, which the kernels' specializations and the compiled
             # graph's guards key on.
             query, key, value, position_bias, sinks = (
@@ -377,7 +410,10 @@ def warm_inkling2_relative_flex_kernels(
                 )
             )
             if records_grad and uses_relative_flash(query, key, value, position_bias):
-                flash_calls += 1
+                if position_ids is one_document and uses_far_field_flash(query, position_bias):
+                    far_field_calls += 1
+                elif position_ids is two_documents:
+                    flash_calls += 1
             out, _ = inkling2_relative_flex_attention(
                 None,
                 query,
@@ -394,5 +430,6 @@ def warm_inkling2_relative_flex_kernels(
                 out.sum().backward()
     logger.info(
         f"Compiled the {INKLING2_RELATIVE_FLEX} kernels of {len(calls)} call(s), training and forward-only: "
-        f"{flash_calls} on the relative flash kernel, {len(calls) - flash_calls} on FlexAttention"
+        f"{flash_calls} on the relative flash kernel ({far_field_calls} with a far field on FA4), "
+        f"{len(calls) - flash_calls} on FlexAttention"
     )

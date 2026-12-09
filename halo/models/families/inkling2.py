@@ -27,6 +27,7 @@ from halo.kernels.sigmoid_gate import sigmoid_gate, warm_sigmoid_gate_kernels
 from halo.log import warn_once
 from halo.models.attention.inkling2_relative_flex import (
     INKLING2_RELATIVE_FLEX,
+    RESTARTS_ATTR,
     inkling2_backward_reserve,
     uses_inkling2_recompute_cache,
 )
@@ -48,10 +49,8 @@ UPSTREAM_LOOP_GET_RELATIVE_DISTANCE = inkling2_loop_modeling.get_relative_distan
 UPSTREAM_MESSAGE_ATTENTION_RESIDUAL_FORWARD = inkling2_loop_modeling.Inkling2LoopMessageAttentionResidual.forward
 UPSTREAM_UNWEIGHTED_RMS_NORM_FORWARD = inkling2_modeling.Inkling2UnweightedRMSNorm.forward
 
-# Set on the forward's ``position_ids``: per kernel size, the convolution taps that cross a document start, and
-# whether a row restarts.
+# Set on the forward's ``position_ids``: per kernel size, the convolution taps that cross a document start.
 _CROSSING_TAPS_ATTR = "_inkling2_crossing_taps"
-_RESTARTS_ATTR = "_inkling2_restarts"
 
 _RESIDUAL_CLASSES = (
     inkling2_modeling.Inkling2BlockAttentionResidual,
@@ -394,7 +393,7 @@ def _fits_unchecked(hidden_states: torch.Tensor, kept: int) -> bool:
 def crossing_taps(position_ids: torch.Tensor, kernel_size: int) -> tuple[tuple[int, torch.Tensor], ...]:
     """Per lag, the tokens of a one-row ``position_ids`` whose tap at that lag reaches into the previous document:
     ``position < lag <= token index``. Empty on a row holding one document."""
-    if getattr(position_ids, _RESTARTS_ATTR, None) is False:
+    if getattr(position_ids, RESTARTS_ATTR, None) is False:
         return ()
     cache = getattr(position_ids, _CROSSING_TAPS_ATTR, None)
     if cache is None:
@@ -413,10 +412,10 @@ def crossing_taps(position_ids: torch.Tensor, kernel_size: int) -> tuple[tuple[i
 
 
 def _has_restart(position_ids: torch.Tensor) -> bool:
-    restarts = getattr(position_ids, _RESTARTS_ATTR, None)
+    restarts = getattr(position_ids, RESTARTS_ATTR, None)
     if restarts is None:
         restarts = positions_restart(position_ids)
-        setattr(position_ids, _RESTARTS_ATTR, restarts)
+        setattr(position_ids, RESTARTS_ATTR, restarts)
     return restarts
 
 
@@ -534,7 +533,7 @@ def _text_model_forward(upstream):
         if position_ids is None and cache is None and kwargs.get("past_key_values") is None:
             tokens = input_ids if input_ids is not None else inputs_embeds
             position_ids = torch.arange(tokens.shape[1], device=tokens.device).unsqueeze(0)
-            setattr(position_ids, _RESTARTS_ATTR, False)
+            setattr(position_ids, RESTARTS_ATTR, False)
         return upstream(
             self,
             input_ids=input_ids,
