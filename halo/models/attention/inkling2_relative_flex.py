@@ -23,7 +23,7 @@ from halo.kernels.relative_flash_attention import (
     relative_flash_attention,
     supports_relative_flash_attention,
 )
-from halo.models.gradient_checkpointing import replay_slot
+from halo.models.gradient_checkpointing import active_recompute_scope, replay_slot
 
 logger = logging.getLogger(__name__)
 
@@ -108,10 +108,11 @@ def inkling2_backward_reserve(tokens: int, hidden: int) -> int:
     return tokens * hidden * _BACKWARD_BYTES_PER_TOKEN_UNIT
 
 
-def _attention_replay(module: torch.nn.Module, query: torch.Tensor) -> dict | None:
+def _attention_replay(module: torch.nn.Module | None, query: torch.Tensor) -> dict | None:
     """The replay slot of this call's output and fp32 log-sum-exp, or None to run the forward kernel in both passes.
-    The attention keeps first: per byte it saves the most recompute, so it leaves the plain reserve."""
-    if not uses_inkling2_recompute_cache():
+    The attention keeps first: per byte it saves the most recompute, so it leaves the plain reserve. A call outside a
+    checkpoint keeps nothing and may pass no module, as the kernel warm-up does."""
+    if not uses_inkling2_recompute_cache() or active_recompute_scope() is None:
         return None
     batch, heads, length, head_dim = query.shape
     nbytes = batch * heads * length * (head_dim * query.element_size() + 4)
