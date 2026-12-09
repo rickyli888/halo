@@ -80,11 +80,19 @@ class SamplingConfig:
 
 
 class HFBackend:
-    """transformers generate on one GPU, rendering each episode with the harmony template. Episodes are batched by
-    prompt length under ``max_batch_cells`` (batch x length^2), the bound eager attention's score matrix sets."""
+    """transformers generate on one GPU, rendering each episode with the harmony template. The prompt is prefilled
+    in chunks of ``prefill_chunk``, so eager attention's score matrix holds batch x chunk x length cells; episodes
+    are batched by prompt length under ``max_batch_cells`` of them."""
 
     def __init__(
-        self, model: str, *, attn_implementation: str, max_batch_size: int, max_batch_cells: float, device: str
+        self,
+        model: str,
+        *,
+        attn_implementation: str,
+        max_batch_size: int,
+        max_batch_cells: float,
+        prefill_chunk: int,
+        device: str,
     ) -> None:
         import torch  # noqa: PLC0415 - the openai backend and the CPU tests run without torch
         from transformers import AutoModelForCausalLM, AutoTokenizer  # noqa: PLC0415
@@ -98,6 +106,7 @@ class HFBackend:
         self.stop_ids = [self.tokenizer.convert_tokens_to_ids(token) for token in STOP_TOKENS]
         self.pad_id = self.tokenizer.pad_token_id if self.tokenizer.pad_token_id is not None else self.stop_ids[0]
         self.max_batch_size = max_batch_size
+        self.prefill_chunk = prefill_chunk
         self.max_batch_cells = max_batch_cells
         self.device = device
         self.rendered_once = False
@@ -131,7 +140,7 @@ class HFBackend:
             while (
                 start + size < len(order)
                 and size < self.max_batch_size
-                and (size + 1) * max(longest, len(prompts[order[start + size]])) ** 2 <= self.max_batch_cells
+                and self._cells(size + 1, max(longest, len(prompts[order[start + size]]))) <= self.max_batch_cells
             ):
                 longest = max(longest, len(prompts[order[start + size]]))
                 size += 1
@@ -143,12 +152,16 @@ class HFBackend:
             start += size
         return [results[index] for index in range(len(episodes))]
 
+    def _cells(self, batch: int, length: int) -> int:
+        return batch * length * min(length, self.prefill_chunk)
+
     def _generate(self, prompts: Sequence[list[int]], sampling: SamplingConfig, seed: int) -> list[AssistantTurn]:
         torch = self.torch
         width = max(len(p) for p in prompts)
         input_ids = torch.tensor([[self.pad_id] * (width - len(p)) + p for p in prompts], device=self.device)
         attention_mask = torch.tensor([[0] * (width - len(p)) + [1] * len(p) for p in prompts], device=self.device)
         torch.manual_seed(seed)
+        started = time.perf_counter()
         with torch.inference_mode():
             output = self.model.generate(
                 input_ids=input_ids,
@@ -159,7 +172,15 @@ class HFBackend:
                 top_p=sampling.top_p,
                 eos_token_id=self.stop_ids,
                 pad_token_id=self.pad_id,
+                prefill_chunk_size=self.prefill_chunk,
             )
+        steps = output.shape[1] - width
+        seconds = time.perf_counter() - started
+        print(
+            f"  generate: batch {len(prompts)}, prompt {width}, {steps} steps, {seconds:.1f}s, "
+            f"{1000 * seconds / max(steps, 1):.0f} ms/step",
+            flush=True,
+        )
         turns = []
         for row in output[:, width:].tolist():
             stop = next((i for i, token in enumerate(row) if token in self.stop_ids), None)
@@ -278,14 +299,18 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--attn_implementation", default="eager", help="must carry gpt-oss sinks: eager or flex_attention"
     )
-    parser.add_argument("--max_batch_size", type=int, default=48)
-    parser.add_argument("--max_batch_cells", type=float, default=1.2e8)
+    parser.add_argument("--max_batch_size", type=int, default=160)
+    parser.add_argument("--max_batch_cells", type=float, default=6e7, help="bound on batch x chunk x prompt length")
+    parser.add_argument("--prefill_chunk", type=int, default=256)
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--base_url", default="http://localhost:8000/v1")
     parser.add_argument("--concurrency", type=int, default=32)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--paired_with", type=Path, help="an earlier --out of the same items and seeds")
     parser.add_argument("--transcripts", action="store_true", help="also write each episode's messages")
+    parser.add_argument(
+        "--hint", action="store_true", help="append each scenario's gold hint to its request (rollouts)"
+    )
     args = parser.parse_args(argv)
 
     seeds = [int(seed) for seed in args.seeds.split(",")]
@@ -304,12 +329,15 @@ def main(argv: Sequence[str] | None = None) -> None:
             attn_implementation=args.attn_implementation,
             max_batch_size=args.max_batch_size,
             max_batch_cells=args.max_batch_cells,
+            prefill_chunk=args.prefill_chunk,
             device=args.device,
         )
     else:
         backend = OpenAIBackend(args.base_url, args.model, concurrency=args.concurrency)
     episodes = [
-        Episode(materialize(item, seed), seed=seed, max_turns=args.max_turns) for seed in seeds for item in items
+        Episode(materialize(item, seed), seed=seed, max_turns=args.max_turns, hint=args.hint)
+        for seed in seeds
+        for item in items
     ]
     config = {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()}
     config["items_count"] = len(items)

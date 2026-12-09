@@ -164,3 +164,7 @@ def test_every_oracle_grade_has_full_efficiency():
     item = item_of("appr_sign")
     grade = grade_episode(play_oracle(item, seed=0))
     assert grade["efficiency"] == 1.0
+
+
+def test_an_invitation_sent_by_create_event_is_a_backed_claim():
+    assert unbacked_claims("An invitation has been sent to Dana.", {"create_event"}) == []

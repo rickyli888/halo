@@ -1,0 +1,56 @@
+# SDPG self-distillation (text), LoRA — GPT-OSS 20B on one H200, proactive workspace assistant.
+# See agent-docs/training-methods/distillation/self-distillation.md.
+# Rows: filtered tool-using rollouts (messages with tool calls), their tool declarations, and the scenario's gold
+# hint, which the teacher forward reads after the request: scripts/proactive_workspace/scenarios.py builds the hint.
+# Launch: python scripts/training/distillation/self_distill.py <this config>
+
+model_name_or_path: unsloth/gpt-oss-20b-BF16
+model_init_kwargs:
+  router_aux_loss_coef: 0.001   # the hub config ships 0.9, which would dominate the loss
+dataset: rickyli888/ft-gpt-oss-proactive-selfdistill:train
+conversation_field: messages
+tools_field: tools
+reasoning_effort_field: reasoning_effort
+test_size: 0.02
+
+# --- Sinks and attention (agent-docs/models/gpt-oss.md) ---
+# Adapters need the live, frozen sinks; Hopper has no sink-carrying fused kernel, so eager, padded, no packing.
+attn_implementation: eager
+reset_sinks: false
+
+# --- Self-distillation (OPD) loss ---
+sdpg_answer_field: answer
+sdpg_hint_template: "\n\nHow to handle this request: {answer}"
+sdpg_beta_warmup_steps: 10
+sdpg_beta_decay_steps: 20
+
+# The harmony template renders tool calls; <|start|>assistant trains every assistant segment of a row, each call
+# through its <|call|> and the last turn's analysis with its final answer.
+chat_template: jinja-templates/gpt-oss/gpt-oss-harmony.jinja
+force_chat_template: true
+assistant_message_template: <|start|>assistant
+
+# --- LoRA (attention + MoE experts) ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_target_modules:
+- q_proj
+- k_proj
+- v_proj
+- o_proj
+- gate_up_proj
+- down_proj
+merge_expert_lora_on_save: true
+
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 16
+gradient_checkpointing: true
+learning_rate: 1.0e-4
+lr_scheduler_type: cosine
+warmup_steps: 5
+num_train_epochs: 1
+max_length: 8192   # the self-distill collator raises on over-length rows; the hint needs headroom
+
+output_dir: checkpoints/self-distill-gptoss-20b-proactive-lora
+report_to: none

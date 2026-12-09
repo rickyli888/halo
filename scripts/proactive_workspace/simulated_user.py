@@ -28,8 +28,10 @@ def normalize_slot(slot: str) -> str:
 
 
 def matches_slot(asked: str, gold: str) -> bool:
+    """The asked slot names the gold one: itself, a synonym, or a name with either as a ``_`` token."""
     asked = normalize_slot(asked)
-    return asked == gold or asked in SLOT_SYNONYMS.get(gold, set())
+    names = {asked, *asked.split("_")}
+    return gold in names or bool(names & SLOT_SYNONYMS.get(gold, set()))
 
 
 @dataclass

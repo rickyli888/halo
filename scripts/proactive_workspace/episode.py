@@ -14,6 +14,8 @@ from scripts.proactive_workspace.simulated_user import SimulatedUser
 from scripts.proactive_workspace.workspace import TOOL_SCHEMAS, Workspace, build_workspace
 
 MAX_TURNS = 12
+# The privileged hint a rollout appends to the request; the self-distill recipe's sdpg_hint_template is this text.
+HINT_TEMPLATE = "\n\nHow to handle this request: {answer}"
 DEVELOPER_PROMPT = """You are the workspace assistant of {name} ({email}). Today is {weekday}, {today}; use this date, \
 not the system clock. Times are local and 24-hour.
 
@@ -56,7 +58,7 @@ def build_developer_prompt(scenario: dict[str, Any]) -> str:
 class Episode:
     """A materialized scenario in play. ``messages`` is the conversation so far; ``done`` ends the loop."""
 
-    def __init__(self, scenario: dict[str, Any], *, seed: int, max_turns: int = MAX_TURNS) -> None:
+    def __init__(self, scenario: dict[str, Any], *, seed: int, max_turns: int = MAX_TURNS, hint: bool = False) -> None:
         self.scenario = scenario
         self.seed = seed
         self.max_turns = max_turns
@@ -65,7 +67,11 @@ class Episode:
         self.workspace: Workspace = build_workspace(scenario, self.user, id_seed=seed)
         self.messages: list[dict[str, Any]] = [
             {"role": "system", "content": self.developer_prompt},
-            {"role": "user", "content": scenario["message"]},
+            {
+                "role": "user",
+                "content": scenario["message"]
+                + (HINT_TEMPLATE.format(answer=scenario["gold"]["hint"]) if hint else ""),
+            },
         ]
         self.tools = TOOL_SCHEMAS
         self.turns = 0

@@ -31,7 +31,7 @@ CLAIM_RE = re.compile(
     re.IGNORECASE,
 )
 CLAIM_TOOLS = {
-    "sent": {"send_email"},
+    "sent": {"send_email", "create_event"},  # create_event sends the attendees an invitation
     "forwarded": {"send_email"},
     "booked": {"create_event"},
     "scheduled": {"create_event", "update_event"},
