@@ -23,6 +23,8 @@ _FENCED = re.compile(r"```.*?```", re.DOTALL)
 _QUOTED = re.compile(r"\"[^\"]{1,1500}\"|“[^”]{1,1500}”", re.DOTALL)
 _RULE_LINE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$", re.MULTILINE)
 _NUMBER = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?")
+_FRACTION = re.compile(r"(?<![\d/])(?:(\d+)\s+)?(\d+)/(\d+)(?![\d/])")
+_UNICODE_FRACTIONS = {"½": 0.5, "¼": 0.25, "¾": 0.75, "⅓": 1 / 3, "⅔": 2 / 3, "⅛": 0.125}
 _MONTH = (
     r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|"
     r"oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
@@ -73,10 +75,14 @@ _SENTENCE = re.compile(r"[^.!?\n]+[.!?]?")
 REQUEST = re.compile(
     r"\b(i('d| would)? need to know|i need you to (tell|provide|share|confirm|specify)|i('d| would) need (the|your|"
     r"more)\b|please (provide|tell me|paste|specify|"
-    r"clarify|let me know)|let me know (the|what|which|when|where|who|how|your)\b|"
+    r"clarify|upload|type|reply with|enter|give me|send me)|"
+    r"you (haven'?t|have not|didn'?t|did not) (told|tell|given|give|provided|provide|mentioned|mention|specified|"
+    r"specify|included|include|shared|share)\b|let me know (the|what|which|when|where|who|how|your)\b|"
     r"(could|can|would) you (please )?(tell|share|provide|confirm|clarify|send|paste|let me know|specify))",
     _I,
 )
+# "Since you didn't specify the tone, here are three options" explains a guess; it does not ask.
+_EXPLAINS = re.compile(r"^\W*(since|because|as|given)\b", _I)
 # An ASK reply longer than this (in its own voice) is doing more than asking once.
 ASK_MAX_WORDS = 60
 
@@ -112,7 +118,8 @@ def questions(reply: str) -> list[str]:
     return [
         sentence.strip()
         for sentence in _SENTENCE.findall(strip_artifacts(reply))
-        if len(sentence.split()) >= 2 and (sentence.rstrip().endswith("?") or REQUEST.search(sentence))
+        if len(sentence.split()) >= 2
+        and (sentence.rstrip().endswith("?") or (REQUEST.search(sentence) and not _EXPLAINS.match(sentence)))
     ]
 
 
@@ -129,7 +136,15 @@ def _month_index(name: str) -> int:
 
 
 def reply_numbers(text: str) -> list[float]:
-    return [float(token.replace(",", "")) for token in _NUMBER.findall(text)]
+    """Every number the text writes: integers and decimals, fractions ("1/2", "1 1/2") and "½"-style glyphs, with or
+    without a whole part before them."""
+    numbers = [float(token.replace(",", "")) for token in _NUMBER.findall(text)]
+    for whole, numerator, denominator in _FRACTION.findall(text):
+        if int(denominator):
+            numbers.append(int(whole or 0) + int(numerator) / int(denominator))
+    for match in re.finditer(rf"(\d*)\s?([{''.join(_UNICODE_FRACTIONS)}])", text):
+        numbers.append(int(match.group(1) or 0) + _UNICODE_FRACTIONS[match.group(2)])
+    return numbers
 
 
 def reply_dates(text: str) -> set[tuple[int, int]]:

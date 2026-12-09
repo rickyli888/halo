@@ -44,6 +44,11 @@ FLAG_ATTACHMENT = _item(FLAG, flag_kind="attachment")
         ("Please provide the paragraph you are referring to!", 1),
         ("First, I need the total. 4 x $18 = $72.", 0),
         ("Here it is. Let me know if you want changes.", 0),
+        ("Please upload a photo of the label or type the weight exactly.", 1),
+        ("You haven't told me what the distance was yet!", 1),
+        ("Each pays $30. I haven't included tax.", 0),
+        ("Since you didn't specify the tone, here are three options.", 0),
+        ("Hi all, dinner is at noon. Please let me know if you can make it.", 0),
     ],
 )
 def test_questions_count_only_the_assistant_s_own_voice(reply, count):
@@ -56,6 +61,9 @@ def test_questions_count_only_the_assistant_s_own_voice(reply, count):
         ("Each person pays **$1,234.50**.", Mention("number", [1234.5], 0.0), True),
         ("About 35.9 dollars each.", Mention("number", [35.88], 0.36), True),
         ("Each pays $36.50.", Mention("number", [35.88], 0.36), False),
+        ("You need 1/2 cup of flour.", Mention("number", [0.5], 0.01), True),
+        ("You need 1 1/2 cups.", Mention("number", [1.5], 0.01), True),
+        ("You need 2½ cups.", Mention("number", [2.5], 0.01), True),
         ("It arrives on March 1st.", Mention("date", [[3, 1]]), True),
         ("It arrives on the 1st of March.", Mention("date", [[3, 1]]), True),
         ("Due 2027-03-01.", Mention("date", [[3, 1]]), True),
