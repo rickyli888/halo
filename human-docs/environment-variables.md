@@ -92,6 +92,8 @@ the default.
   - `HALO_INKLING2_KERNELS=0`: the attention residuals, unweighted norm, short
     convolutions, L2 clips, output gates and message gates of Inkling 2 and
     Inkling-2-Mini.
+  - `HALO_INKLING2_RELATIVE_FLASH=0` on every rank: the relative flash attention
+    of Inkling 2 and Inkling-2-Mini, which goes back to FlexAttention.
   - `HALO_FLEX_SLIDING=0` on every rank: FlexAttention on SDPA runs of
     sliding-window models such as Gemma 4 and Step-3.7. A `full_determinism`
     run of such a model on more than one GPU needs it too.
