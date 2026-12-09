@@ -23,7 +23,6 @@ lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v
 # --- Dataset ---
 dataset:
 - scripts/constraint_following/sample/sft.jsonl
-conversation_field: prompt
 reasoning_effort_field: reasoning_effort
 assistant_message_template: "<|message_model|>"  # the release's chat template opens each assistant turn with it
 test_size: 0.02

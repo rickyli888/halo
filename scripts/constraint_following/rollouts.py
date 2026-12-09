@@ -9,6 +9,7 @@ transformers' ``generate`` on one GPU: no serving engine runs Inkling-2-Mini or 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import json
 import sys
@@ -116,7 +117,7 @@ def write_rollouts(
                 if (task.task_id, sample) in done:
                     continue
                 row = {"task_id": task.task_id, "sample": sample, "seed": seed_of_batch, "model": model_label}
-                handle.write(json.dumps({**row, **completion.__dict__}, ensure_ascii=False) + "\n")
+                handle.write(json.dumps({**row, **dataclasses.asdict(completion)}, ensure_ascii=False) + "\n")
                 written += 1
             handle.flush()
             tokens = sum(completion.completion_tokens for completion in completions)

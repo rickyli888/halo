@@ -50,10 +50,11 @@ def test_an_answer_with_a_number_the_document_lacks_violates_one_of_two_policies
 
 def test_the_sdk_sends_the_prompt_then_the_answer_as_message_events(monkeypatch):
     sent = []
+    replay_events = faithfulness.replay_events
 
     def recording(fixture, policies, request):
         sent.append(json.loads(request.content))
-        return faithfulness.replay_events(fixture, policies, request)
+        return replay_events(fixture, policies, request)
 
     monkeypatch.setattr(faithfulness, "replay_events", recording)
     _judge([{"task_id": "a", "sample": 0, "response": "Buses were approved."}])
