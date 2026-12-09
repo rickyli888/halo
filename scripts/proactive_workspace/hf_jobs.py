@@ -27,7 +27,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HALO_IMAGE = "public.ecr.aws/whitecircle/halo:hopper-1.3.0"
-VLLM_IMAGE = "public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0"
+# halo:vllm-0.32.0-1.3.0, pinned by digest so the eval runs the image the manifest names.
+VLLM_IMAGE = "public.ecr.aws/whitecircle/halo@sha256:d52223b873a9e58f281591b1fb1f149d8fd5a75da2ed44ddb6cf18c729f930db"
 CHECKOUT = "/ft"
 OUTPUTS = "/outputs"
 EVAL_SCRIPT = "scripts/proactive_workspace/proactive_eval.py"
@@ -82,9 +83,14 @@ def build_command(step: str, eval_args: Sequence[str]) -> str:
         )
     if step == "train":
         # The run writes to local disk; EXPORT_MODEL=1 copies the merged model (the output root's files) and the
-        # final checkpoint's adapter to the bucket, where the vllm step serves it from.
+        # final checkpoint's adapter to the bucket, where the vllm step serves it from. A job reads a private Hub
+        # dataset only through a mount, so DATASET_DIR points a copy of the recipe at the mounted one.
+        recipe, _, overrides = eval_args.partition(" ")
         return PREAMBLE + (
-            f"python {SELF_DISTILL_SCRIPT} {eval_args} --output_dir=$D/checkpoint 2>&1 | tee $OUT/train.log; "
+            f"recipe={recipe}; "
+            'if [ -n "${DATASET_DIR:-}" ]; then sed "s|^dataset: .*|dataset: $DATASET_DIR|" $recipe > $D/recipe.yaml; '
+            "recipe=$D/recipe.yaml; fi; "
+            f"python {SELF_DISTILL_SCRIPT} $recipe {overrides} --output_dir=$D/checkpoint 2>&1 | tee $OUT/train.log; "
             'if [ "${EXPORT_MODEL:-0}" = 1 ]; then mkdir -p $OUT/model && '
             "find $D/checkpoint -maxdepth 1 -type f -exec cp {} $OUT/model/ \\; && "
             "for a in $D/checkpoint/checkpoint-*/resume_adapter; do [ -d $a ] && cp -r $a $OUT/adapter; done; "
@@ -102,6 +108,7 @@ def build_job(
     checkout: Path,
     eval_args: Sequence[str],
     env: Sequence[str] = (),
+    mounts: Sequence[str] = (),
 ) -> list[str]:
     """The ``hf jobs run`` argv of one step."""
     return [
@@ -117,6 +124,7 @@ def build_job(
         *(flag for pair in env for flag in ("-e", pair)),
         "-v", f"{checkout}:{CHECKOUT}:ro",
         "-v", f"hf://buckets/{bucket}:{OUTPUTS}",
+        *(flag for mount in mounts for flag in ("-v", mount)),
         IMAGES[step],
         "bash", "-c", build_command(step, eval_args),
     ]  # fmt: skip
@@ -145,6 +153,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--run", required=True, help="the output folder's name under ft-gpt-oss/")
     parser.add_argument("--timeout", required=True, help="the job's cap, a bound on its bill, e.g. 20m")
     parser.add_argument("--env", action="append", default=[], help="KEY=VALUE for the job, repeatable")
+    parser.add_argument("--mount", action="append", default=[], help="an extra hf jobs volume, repeatable")
     parser.add_argument("--preview", action="store_true", help="print the resolved job, submit nothing")
     args, rest = parser.parse_known_args(argv)
     eval_args = rest[1:] if rest[:1] == ["--"] else rest
@@ -154,7 +163,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         stage_checkout(Path(staged))
         argv_job = build_job(
             args.step, bucket=args.bucket, run=args.run, timeout=args.timeout, checkout=Path(staged),
-            eval_args=eval_args, env=args.env,
+            eval_args=eval_args, env=args.env, mounts=args.mount,
         )  # fmt: skip
         argv_job.insert(3, "--dry-run" if args.preview else "--detach")
         print("$ " + shlex.join(argv_job[:-1]) + " '<command>'", file=sys.stderr, flush=True)
