@@ -1,8 +1,8 @@
 """Ask-or-act GPU steps as HuggingFace Jobs. ``eval`` runs the CPU tests, then eval_proactive.py, in the Halo Hopper
 image; ``sample`` runs sample.py's generation in Halo's vLLM image; ``train`` runs the offline GRPO recipe at EP=2 on
 two GPUs over ``/outputs/grpo/<name>.jsonl``, checkpoints on the job's disk, copied to ``/outputs/grpo/<name>-run``
-when it ends; ``whitecircle`` scores ``/outputs/whitecircle/<name>-queue.jsonl`` with whitecircle_reward.yaml into
-``<name>-scored.jsonl`` on a CPU flavor. The job runs this checkout's tracked and new files
+when it ends; ``whitecircle`` scores each ``/outputs/whitecircle/<name>-queue-NNN.jsonl`` chunk with
+whitecircle_reward.yaml into ``<name>-scored-NNN.jsonl`` on a CPU flavor, in order, skipping chunks already scored. The job runs this checkout's tracked and new files
 (synced to a bucket and mounted read-only, never git-ignored files such as .env) and writes under ``/outputs``, the
 bucket ``--bucket``. The model downloads to the job's own disk. HF_TOKEN is passed as a job secret from this
 environment, so run it as
@@ -47,10 +47,12 @@ def step_command(step: str, name: str, script_args: Sequence[str]) -> str:
             + shlex.join(script_args)
         )
     if step == "whitecircle":
-        queue = f"{OUTPUTS}/whitecircle/{name}"
+        prefix = f"{OUTPUTS}/whitecircle/{name}"
+        # score_offline_grpo.py rewrites its output from the start, so a chunk is the unit a stopped job keeps.
         return (
-            f"cd {CHECKOUT} && python scripts/before_training/score_offline_grpo.py "
-            f"scripts/ask_or_act/whitecircle_reward.yaml --input {queue}-queue.jsonl --output {queue}-scored.jsonl"
+            f"cd {CHECKOUT} && for queue in {prefix}-queue-*.jsonl; do scored=${{queue/-queue-/-scored-}}; "
+            f'[ -s "$scored" ] || python scripts/before_training/score_offline_grpo.py '
+            f'scripts/ask_or_act/whitecircle_reward.yaml --input "$queue" --output "$scored" || exit 1; done'
         )
     if step == "sample":
         return (

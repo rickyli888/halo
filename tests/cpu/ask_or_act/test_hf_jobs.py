@@ -61,13 +61,11 @@ def test_the_recipe_still_names_the_placeholder_the_train_job_replaces():
     assert f"\n- {hf_jobs.PLACEHOLDER_DATASET}\n" in recipe
 
 
-def test_the_white_circle_job_passes_its_key_and_scores_the_queue():
+def test_the_white_circle_job_passes_its_key_and_scores_each_unscored_chunk():
     argv = _job("whitecircle")
     assert _values(argv, "--secrets") == ["HF_TOKEN", "WHITECIRCLE_API_KEY"]
-    assert argv[-1].endswith(
-        "scripts/ask_or_act/whitecircle_reward.yaml --input /outputs/whitecircle/smoke-queue.jsonl "
-        "--output /outputs/whitecircle/smoke-scored.jsonl"
-    )
+    assert "for queue in /outputs/whitecircle/smoke-queue-*.jsonl; do scored=${queue/-queue-/-scored-}; " in argv[-1]
+    assert '[ -s "$scored" ] || python scripts/before_training/score_offline_grpo.py' in argv[-1]
     assert hf_jobs.FLAVORS["whitecircle"].startswith("cpu")
 
 
