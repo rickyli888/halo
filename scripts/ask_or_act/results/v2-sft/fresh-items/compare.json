@@ -1,0 +1,74 @@
+{
+  "end_to_end_success": {
+    "base": 0.5203125,
+    "new": 0.584375,
+    "difference": 0.06406250000000002,
+    "ci_low": 0.03749999999999998,
+    "ci_high": 0.09218750000000009,
+    "items": 480.0
+  },
+  "over_ask_rate_act": {
+    "base": 0.00625,
+    "new": 0.00625,
+    "difference": 0.0,
+    "ci_low": 0.0,
+    "ci_high": 0.0,
+    "items": 160.0
+  },
+  "correct_silence_rate": {
+    "base": 0.9791666666666666,
+    "new": 0.9875,
+    "difference": 0.008333333333333415,
+    "ci_low": -0.008333333333333304,
+    "ci_high": 0.025000000000000022,
+    "items": 240.0
+  },
+  "ask_recall": {
+    "base": 0.4,
+    "new": 0.4583333333333333,
+    "difference": 0.05833333333333329,
+    "ci_low": 0.004166666666666652,
+    "ci_high": 0.11249999999999999,
+    "items": 240.0
+  },
+  "flag_recall": {
+    "base": 0.4875,
+    "new": 0.4625,
+    "difference": -0.024999999999999967,
+    "ci_low": -0.10000000000000003,
+    "ci_high": 0.050000000000000044,
+    "items": 80.0
+  },
+  "held_out_end_to_end": {
+    "base": 0.45625,
+    "new": 0.5375,
+    "difference": 0.08124999999999999,
+    "ci_low": 0.018750000000000044,
+    "ci_high": 0.15000000000000002,
+    "items": 120.0
+  },
+  "gsm8k_accuracy": {
+    "base": 0.9666666666666667,
+    "new": 0.9666666666666667,
+    "difference": 0.0,
+    "ci_low": 0.0,
+    "ci_high": 0.0,
+    "items": 150.0
+  },
+  "arc_accuracy": {
+    "base": 0.9866666666666667,
+    "new": 0.9866666666666667,
+    "difference": 0.0,
+    "ci_low": 0.0,
+    "ci_high": 0.0,
+    "items": 150.0
+  },
+  "panel_ask_rate": {
+    "base": 0.0,
+    "new": 0.0,
+    "difference": 0.0,
+    "ci_low": 0.0,
+    "ci_high": 0.0,
+    "items": 300.0
+  }
+}

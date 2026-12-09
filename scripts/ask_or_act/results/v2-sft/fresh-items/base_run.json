@@ -1,0 +1,20 @@
+{
+  "model": "google/gemma-4-26B-A4B-it",
+  "adapter": null,
+  "item_seed": 1664885306,
+  "items": 480,
+  "panel_size": 150,
+  "max_new_tokens": 256,
+  "batch_size": 128,
+  "sampling": {
+    "do_sample": true,
+    "temperature": 1.0,
+    "top_p": 0.95,
+    "top_k": 64
+  },
+  "chat_template": "jinja-templates/gemma4/gemma4-chat.jinja",
+  "load_seconds": 118.4,
+  "seconds_per_seed": {
+    "0": 351.4
+  }
+}
