@@ -54,4 +54,5 @@ output_dir: checkpoints/inkling2-mini-constraints-dpo-lora
 save_strategy: epoch
 save_only_model: true
 eval_strategy: epoch
+generate_eval_examples: false  # HF generate on Mini takes about 70 s an answer; the vLLM eval scores answers
 logging_steps: 1
