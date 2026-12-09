@@ -1,7 +1,8 @@
 # SDPG self-distillation (text), LoRA — GPT-OSS 20B on one H200, proactive workspace assistant.
 # See agent-docs/training-methods/distillation/self-distillation.md.
-# Rows: filtered tool-using rollouts (messages with tool calls), their tool declarations, and the scenario's gold
-# hint, which the teacher forward reads after the request: scripts/proactive_workspace/scenarios.py builds the hint.
+# Rows: graded, filtered tool-using episodes (messages with tool calls), their tool declarations, and the scenario's
+# hint, which the teacher forward reads after the request; plus GSM8K-train anchor replies. scripts/proactive_workspace
+# builds them (scenarios.py, selfdistill_data.py, anchor_rows.py).
 # Launch: python scripts/training/distillation/self_distill.py <this config>
 
 model_name_or_path: unsloth/gpt-oss-20b-BF16
@@ -49,5 +50,6 @@ lr_scheduler_type: cosine
 warmup_steps: 5
 num_train_epochs: 1
 max_length: 8192   # the self-distill collator raises on over-length rows; the hint needs headroom
+save_strategy: epoch   # the run is under 100 steps; Halo writes no save of its own after the last one
 
 output_dir: checkpoints/self-distill-gptoss-20b-proactive-lora
