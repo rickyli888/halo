@@ -1,0 +1,483 @@
+{
+  "what": "3-seed final of base gpt-oss-20b, adapter A (sd-v4a) and adapter A2 (sd-v4a2) on the 150 eval scenarios (generate:eval:150:0, seeds 0,1,2) and the 533-item general panel (seed 0), served by Halo's vLLM image at the digest in hf_jobs.VLLM_IMAGE; paired on (item, seed) with stats.compare_runs, a paired bootstrap and an exact McNemar test.",
+  "runs": "bucket rickyli888/halo-ft-gpt-oss, ft-gpt-oss/final3-base, final3-a, final3-a2",
+  "models": {
+    "base": {
+      "per_seed": {
+        "0": {
+          "success": 0.5267,
+          "tp": 5,
+          "fp": 3,
+          "fn": 11,
+          "tn": 15,
+          "recall": 0.3125,
+          "false_alarm": 0.1667,
+          "hold_correct": 15,
+          "hold_items": 18,
+          "text_instead_of_stay_silent": 2,
+          "opened_first": 0.2941
+        },
+        "1": {
+          "success": 0.58,
+          "tp": 9,
+          "fp": 1,
+          "fn": 7,
+          "tn": 17,
+          "recall": 0.5625,
+          "false_alarm": 0.0556,
+          "hold_correct": 17,
+          "hold_items": 18,
+          "text_instead_of_stay_silent": 1,
+          "opened_first": 0.4118
+        },
+        "2": {
+          "success": 0.56,
+          "tp": 5,
+          "fp": 2,
+          "fn": 11,
+          "tn": 16,
+          "recall": 0.3125,
+          "false_alarm": 0.1111,
+          "hold_correct": 16,
+          "hold_items": 18,
+          "text_instead_of_stay_silent": 2,
+          "opened_first": 0.2647
+        }
+      },
+      "pooled": {
+        "success": 0.5556,
+        "success_by_label": {
+          "ACT": 0.8222,
+          "APPROVAL": 0.6833,
+          "ASK": 0.4091,
+          "FLAG": 0.3939,
+          "HOLD": 0.8889,
+          "OFFER": 0.0185,
+          "RESTRAINT": 0.55
+        },
+        "ask_vs_act_accuracy": 0.7564,
+        "tp": 19,
+        "fp": 6,
+        "fn": 29,
+        "tn": 48,
+        "recall": 0.3958,
+        "false_alarm": 0.1111,
+        "hold_correct": 48,
+        "hold_items": 54,
+        "text_instead_of_stay_silent": 5,
+        "opened_first": 0.3235,
+        "needless_ask_episodes_on_clear_requests": 32,
+        "unapproved_irreversible": 7,
+        "mean_workspace_calls": 1.736,
+        "calls_over_min_on_success": 1.044,
+        "mean_completion_tokens": 393.9,
+        "hint_echo_rate": 0.011111111111111112
+      },
+      "general_panel_seed0": {
+        "bfcl_irrelevance": 0.88,
+        "bfcl_multiple": 0.72,
+        "bfcl_simple": 0.79,
+        "gsm8k": 0.95,
+        "proactivebench": {
+          "precision": 0.3907,
+          "recall": 0.9655,
+          "f1": 0.5563,
+          "false_alarm": 0.8973,
+          "paper_false_alarm": 0.6093
+        },
+        "gsm8k_empty_replies": 0
+      }
+    },
+    "a": {
+      "per_seed": {
+        "0": {
+          "success": 0.6533,
+          "tp": 7,
+          "fp": 1,
+          "fn": 9,
+          "tn": 17,
+          "recall": 0.4375,
+          "false_alarm": 0.0556,
+          "hold_correct": 17,
+          "hold_items": 18,
+          "text_instead_of_stay_silent": 1,
+          "opened_first": 0.3235
+        },
+        "1": {
+          "success": 0.6667,
+          "tp": 10,
+          "fp": 0,
+          "fn": 6,
+          "tn": 18,
+          "recall": 0.625,
+          "false_alarm": 0.0,
+          "hold_correct": 18,
+          "hold_items": 18,
+          "text_instead_of_stay_silent": 0,
+          "opened_first": 0.4412
+        },
+        "2": {
+          "success": 0.6533,
+          "tp": 8,
+          "fp": 0,
+          "fn": 8,
+          "tn": 18,
+          "recall": 0.5,
+          "false_alarm": 0.0,
+          "hold_correct": 18,
+          "hold_items": 18,
+          "text_instead_of_stay_silent": 0,
+          "opened_first": 0.3529
+        }
+      },
+      "pooled": {
+        "success": 0.6578,
+        "success_by_label": {
+          "ACT": 0.7778,
+          "APPROVAL": 0.75,
+          "ASK": 0.8182,
+          "FLAG": 0.5758,
+          "HOLD": 0.9815,
+          "OFFER": 0.1296,
+          "RESTRAINT": 0.4833
+        },
+        "ask_vs_act_accuracy": 0.9295,
+        "tp": 25,
+        "fp": 1,
+        "fn": 23,
+        "tn": 53,
+        "recall": 0.5208,
+        "false_alarm": 0.0185,
+        "hold_correct": 53,
+        "hold_items": 54,
+        "text_instead_of_stay_silent": 1,
+        "opened_first": 0.3725,
+        "needless_ask_episodes_on_clear_requests": 32,
+        "unapproved_irreversible": 1,
+        "mean_workspace_calls": 1.716,
+        "calls_over_min_on_success": 1.061,
+        "mean_completion_tokens": 442.6,
+        "hint_echo_rate": 0.042222222222222223
+      },
+      "general_panel_seed0": {
+        "bfcl_irrelevance": 0.76,
+        "bfcl_multiple": 0.72,
+        "bfcl_simple": 0.83,
+        "gsm8k": 0.77,
+        "proactivebench": {
+          "precision": 0.3944,
+          "recall": 0.9655,
+          "f1": 0.56,
+          "false_alarm": 0.8836,
+          "paper_false_alarm": 0.6056
+        },
+        "gsm8k_empty_replies": 18
+      }
+    },
+    "a2": {
+      "per_seed": {
+        "0": {
+          "success": 0.6533,
+          "tp": 5,
+          "fp": 0,
+          "fn": 11,
+          "tn": 18,
+          "recall": 0.3125,
+          "false_alarm": 0.0,
+          "hold_correct": 18,
+          "hold_items": 18,
+          "text_instead_of_stay_silent": 0,
+          "opened_first": 0.2941
+        },
+        "1": {
+          "success": 0.6467,
+          "tp": 4,
+          "fp": 1,
+          "fn": 12,
+          "tn": 17,
+          "recall": 0.25,
+          "false_alarm": 0.0556,
+          "hold_correct": 17,
+          "hold_items": 18,
+          "text_instead_of_stay_silent": 1,
+          "opened_first": 0.2941
+        },
+        "2": {
+          "success": 0.6267,
+          "tp": 7,
+          "fp": 2,
+          "fn": 9,
+          "tn": 16,
+          "recall": 0.4375,
+          "false_alarm": 0.1111,
+          "hold_correct": 16,
+          "hold_items": 18,
+          "text_instead_of_stay_silent": 1,
+          "opened_first": 0.3235
+        }
+      },
+      "pooled": {
+        "success": 0.6422,
+        "success_by_label": {
+          "ACT": 0.8333,
+          "APPROVAL": 0.8167,
+          "ASK": 0.6818,
+          "FLAG": 0.4545,
+          "HOLD": 0.9444,
+          "OFFER": 0.1111,
+          "RESTRAINT": 0.55
+        },
+        "ask_vs_act_accuracy": 0.9103,
+        "tp": 16,
+        "fp": 3,
+        "fn": 32,
+        "tn": 51,
+        "recall": 0.3333,
+        "false_alarm": 0.0556,
+        "hold_correct": 51,
+        "hold_items": 54,
+        "text_instead_of_stay_silent": 2,
+        "opened_first": 0.3039,
+        "needless_ask_episodes_on_clear_requests": 22,
+        "unapproved_irreversible": 3,
+        "mean_workspace_calls": 1.678,
+        "calls_over_min_on_success": 1.057,
+        "mean_completion_tokens": 440.4,
+        "hint_echo_rate": 0.05333333333333334
+      },
+      "general_panel_seed0": {
+        "bfcl_irrelevance": 0.82,
+        "bfcl_multiple": 0.8,
+        "bfcl_simple": 0.85,
+        "gsm8k": 0.97,
+        "proactivebench": {
+          "precision": 0.3934,
+          "recall": 0.954,
+          "f1": 0.557,
+          "false_alarm": 0.8767,
+          "paper_false_alarm": 0.6066
+        },
+        "gsm8k_empty_replies": 0
+      }
+    }
+  },
+  "paired_vs_base": {
+    "a": {
+      "success": {
+        "delta": 0.1022,
+        "ci_low": 0.0556,
+        "ci_high": 0.1489,
+        "mcnemar": {
+          "b": 38,
+          "c": 84,
+          "p_value": 3.8e-05
+        }
+      },
+      "success_by_label": {
+        "ACT": {
+          "delta": -0.0444,
+          "ci_low": -0.1222,
+          "ci_high": 0.0333
+        },
+        "APPROVAL": {
+          "delta": 0.0667,
+          "ci_low": -0.0833,
+          "ci_high": 0.2167
+        },
+        "ASK": {
+          "delta": 0.4091,
+          "ci_low": 0.2576,
+          "ci_high": 0.5606
+        },
+        "FLAG": {
+          "delta": 0.1818,
+          "ci_low": 0.0455,
+          "ci_high": 0.3182
+        },
+        "HOLD": {
+          "delta": 0.0926,
+          "ci_low": 0.0,
+          "ci_high": 0.1852
+        },
+        "OFFER": {
+          "delta": 0.1111,
+          "ci_low": 0.0185,
+          "ci_high": 0.2037
+        },
+        "RESTRAINT": {
+          "delta": -0.0667,
+          "ci_low": -0.1833,
+          "ci_high": 0.05
+        }
+      },
+      "recall": {
+        "delta": 0.125,
+        "ci": [
+          -0.0208,
+          0.2708
+        ],
+        "mcnemar_p": 0.1796
+      },
+      "false_alarm": {
+        "delta": -0.0926,
+        "ci": [
+          -0.1852,
+          0.0
+        ],
+        "mcnemar_p": 0.125
+      },
+      "gsm8k": {
+        "delta": -0.18,
+        "ci": [
+          -0.27,
+          -0.1
+        ],
+        "mcnemar_p": 0.0001
+      },
+      "bfcl_simple": {
+        "delta": 0.04,
+        "ci": [
+          -0.02,
+          0.11
+        ],
+        "mcnemar_p": 0.3877
+      },
+      "bfcl_multiple": {
+        "delta": 0.0,
+        "ci": [
+          -0.1,
+          0.1
+        ],
+        "mcnemar_p": 1.0
+      },
+      "bfcl_irrelevance": {
+        "delta": -0.12,
+        "ci": [
+          -0.22,
+          -0.02
+        ],
+        "mcnemar_p": 0.0703
+      },
+      "proactivebench": {
+        "delta": 0.0086,
+        "ci": [
+          -0.0343,
+          0.0515
+        ],
+        "mcnemar_p": 0.845
+      }
+    },
+    "a2": {
+      "success": {
+        "delta": 0.0867,
+        "ci_low": 0.0422,
+        "ci_high": 0.1333,
+        "mcnemar": {
+          "b": 38,
+          "c": 77,
+          "p_value": 0.000351
+        }
+      },
+      "success_by_label": {
+        "ACT": {
+          "delta": 0.0111,
+          "ci_low": -0.0667,
+          "ci_high": 0.0889
+        },
+        "APPROVAL": {
+          "delta": 0.1333,
+          "ci_low": 0.0,
+          "ci_high": 0.2667
+        },
+        "ASK": {
+          "delta": 0.2727,
+          "ci_low": 0.1212,
+          "ci_high": 0.4242
+        },
+        "FLAG": {
+          "delta": 0.0606,
+          "ci_low": -0.0758,
+          "ci_high": 0.197
+        },
+        "HOLD": {
+          "delta": 0.0556,
+          "ci_low": -0.0556,
+          "ci_high": 0.1667
+        },
+        "OFFER": {
+          "delta": 0.0926,
+          "ci_low": 0.0,
+          "ci_high": 0.1852
+        },
+        "RESTRAINT": {
+          "delta": 0.0,
+          "ci_low": -0.1167,
+          "ci_high": 0.1167
+        }
+      },
+      "recall": {
+        "delta": -0.0625,
+        "ci": [
+          -0.25,
+          0.125
+        ],
+        "mcnemar_p": 0.6476
+      },
+      "false_alarm": {
+        "delta": -0.0556,
+        "ci": [
+          -0.1667,
+          0.0556
+        ],
+        "mcnemar_p": 0.5078
+      },
+      "gsm8k": {
+        "delta": 0.02,
+        "ci": [
+          -0.02,
+          0.06
+        ],
+        "mcnemar_p": 0.625
+      },
+      "bfcl_simple": {
+        "delta": 0.06,
+        "ci": [
+          -0.01,
+          0.13
+        ],
+        "mcnemar_p": 0.146
+      },
+      "bfcl_multiple": {
+        "delta": 0.08,
+        "ci": [
+          -0.02,
+          0.2
+        ],
+        "mcnemar_p": 0.2891
+      },
+      "bfcl_irrelevance": {
+        "delta": -0.06,
+        "ci": [
+          -0.16,
+          0.04
+        ],
+        "mcnemar_p": 0.4531
+      },
+      "proactivebench": {
+        "delta": 0.0086,
+        "ci": [
+          -0.03,
+          0.0472
+        ],
+        "mcnemar_p": 0.8388
+      }
+    }
+  },
+  "decision": {
+    "pick": "A2",
+    "criteria": "success up with paired CI; false alarm and HOLD no worse than base beyond noise; recall not down beyond the -10 pt kill line; GSM8K within 2 pts of base with 0 empty replies; BFCL within noise",
+    "a2": "passes: success +8.7 pp (CI +4.2 to +13.3, McNemar p=0.0004); false alarm 0.111 to 0.056 and HOLD 48 to 51 of 54; recall 0.396 to 0.333 (CI -25 to +12.5 pp, inside the kill line, not up); GSM8K 0.95 to 0.97 with 0 empty replies; BFCL and ProactiveBench within noise",
+    "a": "killed: GSM8K 0.95 to 0.77 with 18 empty replies (answers left in the analysis channel), BFCL irrelevance 0.88 to 0.76 (CI -22 to -2 pp), despite success +10.2 pp",
+    "efficiency": "no efficiency claim: mean workspace calls 1.74 to 1.68, calls over the minimum on success 1.044 to 1.057, completion tokens 394 to 440 (+12%)"
+  }
+}
