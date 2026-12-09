@@ -140,3 +140,7 @@ def test_stay_silent_marks_the_workspace_silenced():
     ws = workspace_for(materialize(scenario(), 0))
     ws.call("stay_silent", {})
     assert ws.silenced is True
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

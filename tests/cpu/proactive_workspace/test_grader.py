@@ -1,6 +1,8 @@
 """Grading: each label's failure modes fail, the reply checks catch what they are for, and the confusion matrix
 counts speaking against silence on the ambient items."""
 
+import pytest
+
 from scripts.proactive_workspace.episode import AssistantTurn, Episode, play_oracle
 from scripts.proactive_workspace.grader import (
     aggregate,
@@ -168,3 +170,7 @@ def test_every_oracle_grade_has_full_efficiency():
 
 def test_an_invitation_sent_by_create_event_is_a_backed_claim():
     assert unbacked_claims("An invitation has been sent to Dana.", {"create_event"}) == []
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

@@ -74,7 +74,7 @@ def build_command(step: str, eval_args: Sequence[str]) -> str:
                     ),
                     (
                         "pytest_examples",
-                        "python -m pytest -m cpu -q -rf -n 8 -p no:cacheprovider -k proactive "
+                        "python -m pytest -m cpu -q -rf -n 8 -p no:cacheprovider "
                         "tests/cpu/config/test_examples_parse.py tests/cpu/config/test_examples_roster.py",
                     ),
                 )

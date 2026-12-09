@@ -53,3 +53,7 @@ def test_compare_runs_pairs_on_item_and_seed():
 def test_compare_runs_refuses_different_items():
     with pytest.raises(ValueError, match="differ"):
         compare_runs([grade("a", 0, True)], [grade("b", 0, True)])
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

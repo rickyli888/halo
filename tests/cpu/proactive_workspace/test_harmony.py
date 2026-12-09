@@ -87,3 +87,7 @@ def test_coerce_arguments_never_raises():
 def test_resolve_tool_name_strips_a_glued_suffix_only_onto_a_declared_name():
     assert resolve_tool_name("list_eventsjson", TOOL_NAMES) == "list_events"
     assert resolve_tool_name("made_up", TOOL_NAMES) == "made_up"
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

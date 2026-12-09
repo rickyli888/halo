@@ -56,3 +56,7 @@ def test_an_unhinted_transcript_is_refused():
             per_scenario=1,
             reasoning_effort="medium",
         )
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

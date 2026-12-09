@@ -87,3 +87,7 @@ def test_cli_writes_jsonl_with_a_fresh_seed(tmp_path, capsys):
     rows = [json.loads(line) for line in out.read_text().splitlines()]
     assert len(rows) == 12
     assert "seed" in capsys.readouterr().err
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

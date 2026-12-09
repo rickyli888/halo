@@ -1,5 +1,7 @@
 """The eval loop without a model: segment continuation, label-spread sampling, item loading and the report."""
 
+import pytest
+
 from scripts.proactive_workspace.episode import AssistantTurn, Episode
 from scripts.proactive_workspace.proactive_eval import (
     HFBackend,
@@ -79,3 +81,7 @@ def test_openai_backend_sends_earlier_analysis_where_the_server_reads_it():
     call = next(m for m in native if m.get("tool_calls"))
     assert (call["content"], call["reasoning"]) == (None, "Check the day.")
     assert next(m for m in halo if m.get("tool_calls"))["content"] == "Check the day."
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

@@ -37,3 +37,7 @@ def test_refuses_a_layer_without_sinks():
     tensor = torch.zeros(1, 4, 1, 8)
     with pytest.raises(ValueError, match="sinks"):
         eager_gqa_attention_forward(layer, tensor, tensor[:, :2], tensor[:, :2], None, scaling=1.0)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

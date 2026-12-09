@@ -31,3 +31,7 @@ def test_only_the_first_relevant_question_is_answered():
 def test_a_question_on_a_scenario_without_a_gap_is_refused():
     user = SimulatedUser({"ask_slot": None, "user_answer": None})
     assert user.answer("date", "Which day?") == NOT_NEEDED
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

@@ -43,3 +43,7 @@ def test_tests_job_records_every_exit_code():
 def test_unknown_step_is_refused():
     with pytest.raises(ValueError, match="unknown step"):
         build_command("train", [])
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))
