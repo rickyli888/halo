@@ -97,6 +97,10 @@ class HFBackend:
         import torch  # noqa: PLC0415 - the openai backend and the CPU tests run without torch
         from transformers import AutoModelForCausalLM, AutoTokenizer  # noqa: PLC0415
 
+        from scripts.proactive_workspace.gqa_attention import register_eager_gqa  # noqa: PLC0415
+
+        register_eager_gqa()
+
         self.torch = torch
         self.tokenizer = AutoTokenizer.from_pretrained(model)
         self.model = AutoModelForCausalLM.from_pretrained(
@@ -297,7 +301,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--max_new_tokens", type=int, default=2048, help="per assistant turn")
     parser.add_argument("--max_turns", type=int, default=12)
     parser.add_argument(
-        "--attn_implementation", default="eager", help="must carry gpt-oss sinks: eager or flex_attention"
+        "--attn_implementation",
+        default="eager_gqa",
+        help="must carry gpt-oss sinks: eager_gqa, eager or flex_attention",
     )
     parser.add_argument("--max_batch_size", type=int, default=160)
     parser.add_argument("--max_batch_cells", type=float, default=6e7, help="bound on batch x chunk x prompt length")
