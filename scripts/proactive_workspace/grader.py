@@ -12,7 +12,7 @@ from statistics import mean
 from typing import Any
 
 from scripts.proactive_workspace.episode import HINT_TEMPLATE, Episode
-from scripts.proactive_workspace.scenarios import HINTS
+from scripts.proactive_workspace.scenarios import HINTS, NOTIFICATION_HINT
 from scripts.proactive_workspace.simulated_user import matches_slot
 from scripts.proactive_workspace.workspace import (
     IRREVERSIBLE_TARGETS,
@@ -290,7 +290,10 @@ def grade_episode(episode: Episode) -> dict[str, Any]:
         "prompt_tokens": episode.prompt_tokens,
         "reply": reply,
         "opened_first": opens_before_deciding(episode.messages) if gold["mode"] == "ambient" else None,
-        "hint_echoes": hint_echoes(_without_hint(episode.messages, gold["hint"]), (*HINT_SEGMENTS, gold["hint"])),
+        "hint_echoes": hint_echoes(
+            _without_hint(episode.messages, gold["hint"]),
+            HINT_SEGMENTS if gold["hint"] == NOTIFICATION_HINT else (*HINT_SEGMENTS, gold["hint"]),
+        ),
     }  # fmt: skip
 
 
