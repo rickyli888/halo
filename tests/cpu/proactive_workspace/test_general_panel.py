@@ -87,6 +87,7 @@ def test_run_panel_reports_accuracy_per_kind():
     report = run_panel(items, lambda batch: [(None, None, "Answer: 7")] * len(batch))
     assert report["accuracy_by_kind"] == {"gsm8k": 0.5}
     assert report["passed"] == {"a": True, "b": False}
+    assert report["responses"]["b"] == {"tool": None, "arguments": None, "text": "Answer: 7"}
 
 
 def test_proactivebench_events_carry_their_session_history_and_label(tmp_path):

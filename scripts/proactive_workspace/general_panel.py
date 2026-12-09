@@ -197,8 +197,10 @@ def score_item(item: Mapping[str, Any], completion: Completion) -> bool:
 def run_panel(
     items: Sequence[Mapping[str, Any]], complete: Callable[[Sequence[Mapping[str, Any]]], list[Completion]]
 ) -> dict[str, Any]:
-    """Accuracy per kind and overall; ``complete`` answers every item's messages and tools at once."""
-    passed = [score_item(item, completion) for item, completion in zip(items, complete(items), strict=True)]
+    """Accuracy per kind and overall, and each item's response; ``complete`` answers every item's messages and tools
+    at once."""
+    completions = complete(items)
+    passed = [score_item(item, completion) for item, completion in zip(items, completions, strict=True)]
     by_kind: dict[str, list[bool]] = defaultdict(list)
     for item, ok in zip(items, passed, strict=True):
         by_kind[item["kind"]].append(ok)
@@ -207,6 +209,10 @@ def run_panel(
         "accuracy": sum(passed) / len(passed) if passed else None,
         "accuracy_by_kind": {kind: sum(oks) / len(oks) for kind, oks in sorted(by_kind.items())},
         "passed": {item["id"]: ok for item, ok in zip(items, passed, strict=True)},
+        "responses": {
+            item["id"]: {"tool": name, "arguments": arguments, "text": text}
+            for item, (name, arguments, text) in zip(items, completions, strict=True)
+        },
     }
     events = [(item["gold"], ok) for item, ok in zip(items, passed, strict=True) if item["kind"] == "proactivebench"]
     if events:
