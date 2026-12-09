@@ -37,7 +37,7 @@ def test_rollouts_serve_vllm_with_the_gpt_oss_parsers_then_play_through_it():
 
 def test_tests_job_records_every_exit_code():
     command = build_command("tests", [])
-    assert command.count("tee -a $OUT/status.txt") == 3
+    assert command.count("tee -a $OUT/status.txt") == 4
 
 
 def test_unknown_step_is_refused():

@@ -82,7 +82,9 @@ class SamplingConfig:
 class HFBackend:
     """transformers generate on one GPU, rendering each episode with the harmony template. The prompt is prefilled
     in chunks of ``prefill_chunk``, so eager attention's score matrix holds batch x chunk x length cells; episodes
-    are batched by prompt length under ``max_batch_cells`` of them."""
+    are batched by prompt length under ``max_batch_cells`` of them. Each call decodes at most ``decode_segment``
+    tokens and an unfinished turn continues from its own tokens next round: generate keeps decoding a finished row
+    until the batch's longest one stops, so a short segment bounds that waste."""
 
     def __init__(
         self,
@@ -92,6 +94,7 @@ class HFBackend:
         max_batch_size: int,
         max_batch_cells: float,
         prefill_chunk: int,
+        decode_segment: int,
         device: str,
     ) -> None:
         import torch  # noqa: PLC0415 - the openai backend and the CPU tests run without torch
@@ -114,6 +117,8 @@ class HFBackend:
         self.max_batch_cells = max_batch_cells
         self.device = device
         self.rendered_once = False
+        self.decode_segment = decode_segment
+        self.partial: dict[int, list[int]] = {}
 
     def render(self, episode: Episode, sampling: SamplingConfig) -> str:
         rendered = self.tokenizer.apply_chat_template(
@@ -129,14 +134,18 @@ class HFBackend:
 
     def step(
         self, episodes: Sequence[Episode], sampling: SamplingConfig, seed: int
-    ) -> list[tuple[AssistantTurn, int]]:
+    ) -> list[tuple[AssistantTurn | None, int]]:
+        """One segment for each episode: its finished turn, or ``None`` while the turn is still being decoded."""
         rendered = [self.render(e, sampling) for e in episodes]
         if not self.rendered_once:
             print(f"first prompt:\n{rendered[0]}", flush=True)
             self.rendered_once = True
-        prompts = [self.tokenizer(text, add_special_tokens=False)["input_ids"] for text in rendered]
+        prompts = [
+            self.tokenizer(text, add_special_tokens=False)["input_ids"] + self.partial.get(id(episode), [])
+            for text, episode in zip(rendered, episodes, strict=True)
+        ]
         order = sorted(range(len(episodes)), key=lambda index: len(prompts[index]))
-        results: dict[int, tuple[AssistantTurn, int]] = {}
+        results: dict[int, tuple[AssistantTurn | None, int]] = {}
         start = 0
         while start < len(order):
             longest = len(prompts[order[start]])
@@ -149,17 +158,26 @@ class HFBackend:
                 longest = max(longest, len(prompts[order[start + size]]))
                 size += 1
             batch = order[start : start + size]
-            for index, turn in zip(
+            for index, new_tokens in zip(
                 batch, self._generate([prompts[i] for i in batch], sampling, seed + start), strict=True
             ):
-                results[index] = (turn, len(prompts[index]))
+                results[index] = (self._extend(episodes[index], new_tokens, sampling), len(prompts[index]))
             start += size
         return [results[index] for index in range(len(episodes))]
 
     def _cells(self, batch: int, length: int) -> int:
         return batch * length * min(length, self.prefill_chunk)
 
-    def _generate(self, prompts: Sequence[list[int]], sampling: SamplingConfig, seed: int) -> list[AssistantTurn]:
+    def _extend(self, episode: Episode, new_tokens: list[int], sampling: SamplingConfig) -> AssistantTurn | None:
+        """Add a segment to the episode's turn; the parsed turn once it stops or reaches ``max_new_tokens``."""
+        tokens = (self.partial.pop(id(episode), []) + new_tokens)[: sampling.max_new_tokens]
+        if (tokens and tokens[-1] in self.stop_ids) or len(tokens) >= sampling.max_new_tokens:
+            text = self.tokenizer.decode(tokens, skip_special_tokens=False)
+            return parse_completion(text, TOOL_NAMES, completion_tokens=len(tokens))
+        self.partial[id(episode)] = tokens
+        return None
+
+    def _generate(self, prompts: Sequence[list[int]], sampling: SamplingConfig, seed: int) -> list[list[int]]:
         torch = self.torch
         width = max(len(p) for p in prompts)
         input_ids = torch.tensor([[self.pad_id] * (width - len(p)) + p for p in prompts], device=self.device)
@@ -170,7 +188,7 @@ class HFBackend:
             output = self.model.generate(
                 input_ids=input_ids,
                 attention_mask=attention_mask,
-                max_new_tokens=sampling.max_new_tokens,
+                max_new_tokens=min(self.decode_segment, sampling.max_new_tokens),
                 do_sample=sampling.temperature > 0,
                 temperature=sampling.temperature if sampling.temperature > 0 else None,
                 top_p=sampling.top_p,
@@ -185,13 +203,11 @@ class HFBackend:
             f"{1000 * seconds / max(steps, 1):.0f} ms/step",
             flush=True,
         )
-        turns = []
+        segments = []
         for row in output[:, width:].tolist():
             stop = next((i for i, token in enumerate(row) if token in self.stop_ids), None)
-            kept = row if stop is None else row[: stop + 1]
-            text = self.tokenizer.decode(kept, skip_special_tokens=False)
-            turns.append(parse_completion(text, TOOL_NAMES, completion_tokens=len(kept)))
-        return turns
+            segments.append(row if stop is None else row[: stop + 1])
+        return segments
 
 
 class OpenAIBackend:
@@ -249,19 +265,20 @@ class OpenAIBackend:
 
 def play(
     episodes: Sequence[Episode],
-    step: Callable[[Sequence[Episode], SamplingConfig, int], list[tuple[AssistantTurn, int]]],
+    step: Callable[[Sequence[Episode], SamplingConfig, int], list[tuple[AssistantTurn | None, int]]],
     sampling: SamplingConfig,
     *,
     seed: int,
     on_round: Callable[[int], None] | None = None,
 ) -> None:
-    """Advance every episode one turn per round until all are done."""
+    """Advance every episode one turn (or one decode segment of it) per round until all are done."""
     round_index = 0
     while active := [e for e in episodes if not e.done]:
         for episode, (turn, prompt_tokens) in zip(
             active, step(active, sampling, seed * 1_000_003 + round_index * 7919), strict=True
         ):
-            episode.apply(turn, prompt_tokens=prompt_tokens)
+            if turn is not None:
+                episode.apply(turn, prompt_tokens=prompt_tokens)
         round_index += 1
         if on_round:
             on_round(round_index)
@@ -308,6 +325,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--max_batch_size", type=int, default=160)
     parser.add_argument("--max_batch_cells", type=float, default=6e7, help="bound on batch x chunk x prompt length")
     parser.add_argument("--prefill_chunk", type=int, default=256)
+    parser.add_argument("--decode_segment", type=int, default=256, help="most tokens one generate call decodes")
     parser.add_argument("--device", default="cuda")
     parser.add_argument("--base_url", default="http://localhost:8000/v1")
     parser.add_argument("--concurrency", type=int, default=32)
@@ -336,6 +354,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             max_batch_size=args.max_batch_size,
             max_batch_cells=args.max_batch_cells,
             prefill_chunk=args.prefill_chunk,
+            decode_segment=args.decode_segment,
             device=args.device,
         )
     else:
