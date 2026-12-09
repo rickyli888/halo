@@ -1,7 +1,7 @@
 """Constraint-following data and eval pipeline: ``discover`` candidate pages, ``collect`` (scrape) and ``prepare``
 them as documents, ``build`` the tasks of a split, ``generate`` answers from an OpenAI-compatible server, turn
-accepted answers into ``sft`` rows, sampled answers into offline ``grpo`` groups (both optionally gated by the
-faithfulness judgments ``faithfulness.py`` writes), and ``score`` answers against their tasks.
+accepted answers into ``sft`` rows, sampled answers into ``dpo`` pairs and offline ``grpo`` groups (SFT and GRPO
+optionally gated by the faithfulness judgments ``faithfulness.py`` writes), and ``score`` answers against their tasks.
 
     python scripts/constraint_following/cli.py score --tasks eval.jsonl --outputs answers.jsonl
 """
@@ -30,7 +30,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.constraint_following import constraints, documents, evaluation  # noqa: E402
-from scripts.constraint_following.tasks import Task, build_tasks, sft_row  # noqa: E402
+from scripts.constraint_following.tasks import Task, assistant_turn, build_tasks, sft_row  # noqa: E402
 
 GENERATION_TIMEOUT_S = 900
 GENERATION_ATTEMPTS = 4
@@ -423,43 +423,95 @@ def _report(args: argparse.Namespace) -> None:
         args.json.write_text(json.dumps(report, indent=2) + "\n")
 
 
+def _reasoning_of(args: argparse.Namespace, answer: Mapping) -> str | None:
+    return answer.get("reasoning") if args.with_reasoning else None
+
+
 def _sft(args: argparse.Namespace) -> None:
-    """Halo SFT rows: per task, the first answer (over the ``--answers`` files in order) that meets every constraint
-    strictly and, given ``--judgments``, that the judge found fully faithful."""
-    answers: dict[str, list[dict]] = {}
-    for path, judgments in _paired(args.answers, args.judgments):
-        for task_id, rows in answers_by_task(path, judgments).items():
-            answers.setdefault(task_id, []).extend(rows)
+    """Halo SFT rows: per task, an answer that meets every constraint strictly and, given ``--judgments``, that the
+    judge found fully faithful, from the first ``--answers`` file holding one: its first such answer, or with
+    ``--shortest`` its shortest."""
+    answer_files = [answers_by_task(path, judgments) for path, judgments in _paired(args.answers, args.judgments)]
+    answered = {task_id for answers in answer_files for task_id in answers}
     rows = []
     for row in read_jsonl(args.tasks):
         task = Task.from_dict(row)
-        accepted = next(
-            (
+        for answers in answer_files:
+            accepted = [
                 answer
                 for answer in answers.get(task.task_id, [])
                 if answer["response"] is not None
                 and evaluation.constraint_reward(task, answer["response"]) == 1.0
                 and (not args.judgments or answer["faithfulness"] == 1.0)
-            ),
-            None,
-        )
-        if accepted is not None:
-            row = sft_row(task, accepted["response"], teacher=accepted.get("model", args.teacher))
-            rows.append({**row, "provider": accepted.get("provider")})
+            ]
+            if accepted:
+                chosen = min(accepted, key=lambda answer: len(answer["response"])) if args.shortest else accepted[0]
+                row = sft_row(
+                    task,
+                    chosen["response"],
+                    teacher=chosen.get("model", args.teacher),
+                    reasoning_effort=args.reasoning_effort,
+                    reasoning=_reasoning_of(args, chosen),
+                )
+                rows.append({**row, "provider": chosen.get("provider")})
+                break
     count = write_jsonl(args.out, rows)
-    print(f"accepted {count} of {len(answers)} answered tasks into {args.out}")
+    print(f"accepted {count} of {len(answered)} answered tasks into {args.out}")
     for (provider, model), accepted_count in sorted(
         Counter((row["provider"], row["teacher"]) for row in rows).items()
     ):
         print(f"  {provider} {model}: {accepted_count}")
 
 
+def _scored_answers(task: Task, answers: Sequence[dict]) -> list[tuple[float, dict]]:
+    """Each non-blank answer with the fraction of the task's constraints it meets strictly."""
+    return [
+        (evaluation.constraint_reward(task, answer["response"]), answer)
+        for answer in answers
+        if (answer["response"] or "").strip()
+    ]
+
+
+def _dpo(args: argparse.Namespace) -> None:
+    """Halo preference pairs from the tasks whose sampled answers both pass (meet every constraint strictly) and fail:
+    the shortest passing answer is chosen, and the failing answer that meets the most constraints is rejected, the
+    one closest in length to the chosen on a tie, so a pair differs in the constraints it breaks more than in
+    length."""
+    answers = answers_by_task(args.answers)
+    rows = []
+    for row in read_jsonl(args.tasks):
+        task = Task.from_dict(row)
+        scored = _scored_answers(task, answers.get(task.task_id, []))
+        passing = [answer for reward, answer in scored if reward == 1.0]
+        failing = [(reward, answer) for reward, answer in scored if reward < 1.0]
+        if not passing or not failing:
+            continue
+        chosen = min(passing, key=lambda answer: len(answer["response"]))
+        rejected_reward, rejected = max(
+            failing, key=lambda pair: (pair[0], -abs(len(pair[1]["response"]) - len(chosen["response"])))
+        )
+        rows.append(
+            {
+                "prompt": task.messages(),
+                "chosen": [assistant_turn(chosen["response"], _reasoning_of(args, chosen))],
+                "rejected": [assistant_turn(rejected["response"], _reasoning_of(args, rejected))],
+                "reasoning_effort": args.reasoning_effort,
+                "task_id": task.task_id,
+                "rejected_reward": rejected_reward,
+                "failed_constraints": round((1 - rejected_reward) * len(task.constraints)),
+            }
+        )
+    count = write_jsonl(args.out, rows)
+    print(f"wrote {count} pairs of {len(answers)} answered tasks into {args.out}")
+
+
 def _grpo(args: argparse.Namespace) -> None:
-    """Offline GRPO rows (``prompt``, ``completions``, ``rewards``): per task, every sampled answer with its strict
-    constraint pass fraction as the reward, times its faithfulness given ``--judgments`` (an answer the judge gave no
-    verdict is left out). ``--positives`` (SFT rows) adds each task's verified success as one more completion at
-    reward 1, a replayed success, and marks the group ``replay``. A task with fewer than two answers or one reward for
-    all is left out, as it carries no advantage."""
+    """Offline GRPO rows (``prompt``, ``completions``, ``rewards``): per task, every sampled answer with its reward:
+    its strict constraint pass fraction plus ``--all_pass_bonus`` when it meets every constraint, times its
+    faithfulness given ``--judgments`` (an answer the judge gave no verdict is left out). ``--positives`` (SFT rows)
+    adds each task's verified success as one more completion at the full reward, a replayed success, and marks the
+    group ``replay``. A task with fewer than two answers or one reward for all is left out, as it carries no
+    advantage, and with ``--mixed_only`` so is one whose answers do not both pass and fail."""
     answers = answers_by_task(args.answers, args.judgments)
     positives = (
         {row["task_id"]: row["prompt"][-1]["content"] for row in read_jsonl(args.positives)} if args.positives else {}
@@ -472,24 +524,26 @@ def _grpo(args: argparse.Namespace) -> None:
             for answer in answers.get(task.task_id, [])
             if answer["response"] is not None and (args.judgments is None or answer["faithfulness"] is not None)
         ]
+        met = [evaluation.constraint_reward(task, answer["response"]) for answer in sampled]
         rewards = [
-            evaluation.constraint_reward(task, answer["response"])
+            (fraction + args.all_pass_bonus * (fraction == 1.0))
             * (1.0 if args.judgments is None else answer["faithfulness"])
-            for answer in sampled
+            for fraction, answer in zip(met, sampled, strict=True)
         ]
-        texts = [answer["response"] for answer in sampled]
+        turns = [assistant_turn(answer["response"], _reasoning_of(args, answer)) for answer in sampled]
+        if args.mixed_only and not (1.0 in met and any(fraction < 1.0 for fraction in met)):
+            continue
         if task.task_id in positives:
-            texts.append(positives[task.task_id])
-            rewards.append(1.0)
+            turns.append(assistant_turn(positives[task.task_id]))
+            rewards.append(1.0 + args.all_pass_bonus)
         if len(set(rewards)) < 2:
             continue
-        completions = [[{"role": "assistant", "content": text}] for text in texts]
         rows.append(
             {
                 "prompt": task.messages(),
-                "completions": completions,
+                "completions": [[turn] for turn in turns],
                 "rewards": rewards,
-                "reasoning_effort": "none",
+                "reasoning_effort": args.reasoning_effort,
                 "task_id": task.task_id,
                 "replay": task.task_id in positives,
             }
@@ -587,14 +641,35 @@ def build_parser() -> argparse.ArgumentParser:
     sft.add_argument("--answers", type=Path, nargs="+", required=True, help="tried in order for each task")
     sft.add_argument("--judgments", type=Path, nargs="+", help="one faithfulness judgments file per --answers file")
     sft.add_argument("--teacher", default="unknown", help="the teacher of answer rows that name no model")
+    sft.add_argument("--shortest", action="store_true", help="take a file's shortest passing answer, not its first")
+    sft.add_argument("--reasoning_effort", default="none", help="the level each row renders at: the sampling one")
+    sft.add_argument(
+        "--with_reasoning", action="store_true", help="keep each answer row's reasoning in its assistant turn"
+    )
     sft.add_argument("--out", type=Path, required=True)
     sft.set_defaults(handler=_sft)
+
+    dpo = commands.add_parser("dpo", help="preference pairs from tasks whose sampled answers both pass and fail")
+    dpo.add_argument("--tasks", type=Path, required=True)
+    dpo.add_argument("--answers", type=Path, required=True)
+    dpo.add_argument("--reasoning_effort", default="none", help="the level each row renders at: the sampling one")
+    dpo.add_argument(
+        "--with_reasoning", action="store_true", help="keep each answer row's reasoning in its assistant turn"
+    )
+    dpo.add_argument("--out", type=Path, required=True)
+    dpo.set_defaults(handler=_dpo)
 
     grpo = commands.add_parser("grpo", help="offline GRPO groups from sampled answers and their constraint rewards")
     grpo.add_argument("--tasks", type=Path, required=True)
     grpo.add_argument("--answers", type=Path, required=True)
     grpo.add_argument("--judgments", type=Path, help="faithfulness judgments of the answers")
-    grpo.add_argument("--positives", type=Path, help="SFT rows whose answers join their task's group at reward 1")
+    grpo.add_argument("--positives", type=Path, help="SFT rows whose answers join their task's group at full reward")
+    grpo.add_argument("--all_pass_bonus", type=float, default=0.0, help="added to an answer meeting every constraint")
+    grpo.add_argument("--mixed_only", action="store_true", help="keep only tasks with passing and failing answers")
+    grpo.add_argument("--reasoning_effort", default="none", help="the level each row renders at: the sampling one")
+    grpo.add_argument(
+        "--with_reasoning", action="store_true", help="keep each answer row's reasoning in its assistant turn"
+    )
     grpo.add_argument("--out", type=Path, required=True)
     grpo.set_defaults(handler=_grpo)
     return parser

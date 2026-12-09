@@ -103,6 +103,83 @@ def test_sft_keeps_the_first_answer_meeting_every_constraint(tmp_path):
     ]
 
 
+def test_sft_shortest_takes_the_shortest_passing_answer_at_the_sampled_effort_with_its_reasoning(tmp_path):
+    tasks_path, answers, out = tmp_path / "tasks.jsonl", tmp_path / "answers.jsonl", tmp_path / "sft.jsonl"
+    cli.write_jsonl(tasks_path, [rule_task("t").to_dict()])
+    cli.write_jsonl(
+        answers,
+        [
+            {"task_id": "t", "response": "the budget passed today.", "reasoning": "long"},
+            {"task_id": "t", "response": "the budget passed.", "reasoning": "short"},
+            {"task_id": "t", "response": "The budget."},
+        ],
+    )
+    argv = ["sft", "--tasks", str(tasks_path), "--answers", str(answers), "--out", str(out), "--shortest"]
+    cli.main([*argv, "--reasoning_effort", "low", "--with_reasoning"])
+    (row,) = cli.read_jsonl(out)
+    assert (row["prompt"][-1], row["reasoning_effort"]) == (
+        {"role": "assistant", "content": "the budget passed.", "reasoning": "short"},
+        "low",
+    )
+
+
+def test_dpo_pairs_the_shortest_pass_with_the_failure_breaking_fewest_constraints(tmp_path):
+    tasks_path, answers, out = tmp_path / "tasks.jsonl", tmp_path / "answers.jsonl", tmp_path / "dpo.jsonl"
+    cli.write_jsonl(tasks_path, [rule_task("mixed").to_dict(), rule_task("all_pass").to_dict()])
+    cli.write_jsonl(
+        answers,
+        [
+            {"task_id": "mixed", "response": "the budget passed today."},
+            {"task_id": "mixed", "response": "the budget passed."},
+            {"task_id": "mixed", "response": "The Budget, Passed."},
+            {"task_id": "mixed", "response": "The budget passed and a lot more words."},
+            {"task_id": "mixed", "response": "The budget passed."},
+            {"task_id": "mixed", "response": "  "},
+            {"task_id": "all_pass", "response": "the budget passed."},
+        ],
+    )
+    cli.main(["dpo", "--tasks", str(tasks_path), "--answers", str(answers), "--out", str(out)])
+    (row,) = cli.read_jsonl(out)
+    assert (row["task_id"], row["chosen"], row["rejected"], row["failed_constraints"]) == (
+        "mixed",
+        [{"role": "assistant", "content": "the budget passed."}],
+        [{"role": "assistant", "content": "The budget passed."}],
+        1,
+    )
+
+
+def test_grpo_adds_the_all_pass_bonus_and_mixed_only_drops_groups_without_a_pass(tmp_path):
+    tasks_path, answers, out = tmp_path / "tasks.jsonl", tmp_path / "answers.jsonl", tmp_path / "grpo.jsonl"
+    cli.write_jsonl(tasks_path, [rule_task("mixed").to_dict(), rule_task("no_pass").to_dict()])
+    cli.write_jsonl(
+        answers,
+        [
+            {"task_id": "mixed", "response": "the budget passed."},
+            {"task_id": "mixed", "response": "The budget passed."},
+            {"task_id": "no_pass", "response": "The budget passed."},
+            {"task_id": "no_pass", "response": "The Budget, Passed."},
+        ],
+    )
+    argv = [
+        "grpo",
+        "--tasks",
+        str(tasks_path),
+        "--answers",
+        str(answers),
+        "--out",
+        str(out),
+        "--all_pass_bonus",
+        "0.5",
+    ]
+    cli.main(argv)
+    every = [(row["task_id"], row["rewards"]) for row in cli.read_jsonl(out)]
+    cli.main([*argv, "--mixed_only"])
+    assert (every, [row["task_id"] for row in cli.read_jsonl(out)]) == (
+        [("mixed", [1.5, 0.5]), ("no_pass", [0.5, 0.0])],
+        ["mixed"],
+    )
+
+
 def test_grpo_groups_carry_rewards_and_drop_uniform_groups(tmp_path):
     tasks_path, answers, out = tmp_path / "tasks.jsonl", tmp_path / "answers.jsonl", tmp_path / "grpo.jsonl"
     cli.write_jsonl(tasks_path, [rule_task("mixed").to_dict(), rule_task("uniform").to_dict()])

@@ -198,12 +198,22 @@ def build_tasks(documents: Sequence[Mapping[str, object]], *, split: str, per_do
     ]
 
 
-def sft_row(task: Task, answer: str, *, teacher: str) -> dict[str, object]:
-    """A Halo SFT row (``conversation_field: prompt``): the task's prompt and the accepted answer, rendered with
-    thinking off (``reasoning_effort_field: reasoning_effort``) since the answer carries no reasoning."""
+def assistant_turn(answer: str, reasoning: str | None = None) -> dict[str, str]:
+    """An assistant turn holding ``answer``, and ``reasoning`` under the ``reasoning`` key Halo passes to the chat
+    template when given."""
+    turn = {"role": "assistant", "content": answer}
+    return turn | {"reasoning": reasoning} if reasoning else turn
+
+
+def sft_row(
+    task: Task, answer: str, *, teacher: str, reasoning_effort: str = "none", reasoning: str | None = None
+) -> dict[str, object]:
+    """A Halo SFT row (``conversation_field: prompt``): the task's prompt and the accepted answer, rendered at
+    ``reasoning_effort`` (``reasoning_effort_field: reasoning_effort``), which should be the level the answer was
+    sampled and will be evaluated at."""
     return {
-        "prompt": [*task.messages(), {"role": "assistant", "content": answer}],
-        "reasoning_effort": "none",
+        "prompt": [*task.messages(), assistant_turn(answer, reasoning)],
+        "reasoning_effort": reasoning_effort,
         "task_id": task.task_id,
         "teacher": teacher,
     }
