@@ -40,5 +40,21 @@ def test_the_sample_job_runs_in_the_vllm_image():
     assert argv[-1].startswith("cd /ft && python3 scripts/ask_or_act/sample.py generate --out_dir /outputs/samples/")
 
 
+def test_the_train_job_points_the_recipe_at_its_data_and_keeps_the_run_even_when_training_fails():
+    command = _job("train")[-1]
+    assert "sed 's#^- scripts/ask_or_act/sample/grpo.jsonl$#- /outputs/grpo/smoke.jsonl#'" in command
+    assert "torchrun --nproc_per_node=2 scripts/training/grpo/offline.py /tmp/smoke.yaml --report_to=none" in command
+    assert command.endswith("cp -r /tmp/grpo-smoke /outputs/grpo/smoke-run; exit $code")
+
+
+def test_every_step_has_a_timeout_and_a_flavor():
+    assert set(hf_jobs.TIMEOUTS) == set(hf_jobs.FLAVORS)
+
+
+def test_the_recipe_still_names_the_placeholder_the_train_job_replaces():
+    recipe = (hf_jobs.REPO_ROOT / hf_jobs.GRPO_RECIPE).read_text()
+    assert f"\n- {hf_jobs.PLACEHOLDER_DATASET}\n" in recipe
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

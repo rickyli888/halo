@@ -1,5 +1,7 @@
 """Ask-or-act GPU steps as HuggingFace Jobs. ``eval`` runs the CPU tests, then eval_proactive.py, in the Halo Hopper
-image; ``sample`` runs sample.py's generation in Halo's vLLM image. The job runs this checkout's tracked and new files
+image; ``sample`` runs sample.py's generation in Halo's vLLM image; ``train`` runs the offline GRPO recipe at EP=2 on
+two GPUs over ``/outputs/grpo/<name>.jsonl``, checkpoints on the job's disk, copied to ``/outputs/grpo/<name>-run``
+when it ends. The job runs this checkout's tracked and new files
 (synced to a bucket and mounted read-only, never git-ignored files such as .env) and writes under ``/outputs``, the
 bucket ``--bucket``. The model downloads to the job's own disk. HF_TOKEN is passed as a job secret from this
 environment, so run it as
@@ -28,7 +30,10 @@ CHECKOUT = "/ft"
 OUTPUTS = "/outputs"
 DEFAULT_BUCKET = "rickyli888/halo-ft-gemma"
 # The longest each step may run unless --timeout says otherwise: a cap on its bill.
-TIMEOUTS = {"eval": "45m", "sample": "90m"}
+TIMEOUTS = {"eval": "45m", "sample": "90m", "train": "75m"}
+FLAVORS = {"eval": "h200", "sample": "h200", "train": "h200x2"}
+GRPO_RECIPE = "examples/grpo/offline/gemma4/offline-grpo-gemma4-26b-a4b-ask-or-act-lora-ep2.yaml"
+PLACEHOLDER_DATASET = "scripts/ask_or_act/sample/grpo.jsonl"
 
 
 def step_command(step: str, name: str, script_args: Sequence[str]) -> str:
@@ -38,8 +43,18 @@ def step_command(step: str, name: str, script_args: Sequence[str]) -> str:
             f"python scripts/ask_or_act/eval_proactive.py run --output_dir {OUTPUTS}/eval/{name} "
             + shlex.join(script_args)
         )
-    return f"cd {CHECKOUT} && python3 scripts/ask_or_act/sample.py generate --out_dir {OUTPUTS}/samples/{name} " + (
-        shlex.join(script_args)
+    if step == "sample":
+        return (
+            f"cd {CHECKOUT} && python3 scripts/ask_or_act/sample.py generate --out_dir {OUTPUTS}/samples/{name} "
+            + (shlex.join(script_args))
+        )
+    dataset, config, run_dir = f"{OUTPUTS}/grpo/{name}.jsonl", f"/tmp/{name}.yaml", f"/tmp/grpo-{name}"
+    # `dataset` cannot be overridden on the command line, so the job writes the recipe with its own data path.
+    return (
+        f"cd {CHECKOUT} && test -s {dataset} && sed 's#^- {PLACEHOLDER_DATASET}$#- {dataset}#' {GRPO_RECIPE} > {config} "
+        f"&& grep -q '^- {dataset}$' {config} && torchrun --nproc_per_node=2 scripts/training/grpo/offline.py {config} "
+        f"--report_to=none --output_dir={run_dir} {shlex.join(script_args)}; code=$?; "
+        f"mkdir -p {OUTPUTS}/grpo && cp -r {run_dir} {OUTPUTS}/grpo/{name}-run; exit $code"
     )
 
 
@@ -108,7 +123,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("step", choices=list(TIMEOUTS))
     parser.add_argument("--name", required=True, help="names the job and its output directory")
-    parser.add_argument("--flavor", default="h200")
+    parser.add_argument("--flavor", default=None, help="default: the step's entry in FLAVORS")
     parser.add_argument("--timeout", default=None, help="default: the step's entry in TIMEOUTS")
     parser.add_argument("--bucket", default=DEFAULT_BUCKET, help="<namespace>/<bucket> mounted at /outputs")
     parser.add_argument("--preview", action="store_true", help="print the resolved job, submit nothing")
@@ -122,7 +137,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         argv_ = build_job(
             args.step,
             name=args.name,
-            flavor=args.flavor,
+            flavor=args.flavor or FLAVORS[args.step],
             timeout=args.timeout or TIMEOUTS[args.step],
             bucket=args.bucket,
             checkout=Path(staged),
