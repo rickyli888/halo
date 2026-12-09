@@ -1,11 +1,15 @@
 # Inkling-2-Mini: LoRA SFT on one GPU for following 4-8 verifiable constraints over a real document (summarize,
 # explain, extract, email, FAQ or brief a scraped page). The model, LoRA and memory settings are
 # inkling2-mini-1gpu-lora.yaml's; only the data changes.
-# Rows come from scripts/constraint_following/cli.py: `build --split train` writes the tasks, `generate` the teacher
-# answers, and `sft` keeps the first answer per task that meets every constraint. Each row is the prompt and that
-# answer in `prompt`, with `reasoning_effort: none`, so the template renders thinking off as the answers carry none.
-# The prompts run to about 4.4k tokens with the trimmed page; an answer of 1-2k tokens fits the 8,192-token rows.
-# `dataset` points at the in-repo placeholder rows until the teacher answers exist.
+# Rows come from scripts/constraint_following/cli.py: `build --split train` writes the tasks, `generate` samples Mini's
+# own answers at reasoning effort low (and a same-family teacher's where none of Mini's passes), and `sft --shortest
+# --reasoning_effort low --with_reasoning` keeps each task's shortest answer that meets every constraint. Each row is the
+# prompt and that answer in `prompt`, the reasoning under `reasoning_content`, which the template renders as a thinking
+# message before the answer, with `reasoning_effort: low`, the level the answers were sampled and are evaluated at. The
+# completion mask trains the thinking and the answer as one span. Rows run to about 3.3k tokens (median).
+# LoRA stays on attention: vLLM serves the release's NVFP4 experts, so an expert adapter would need re-quantizing.
+# Training reads the experts dequantized to bf16, while the eval serves them in NVFP4.
+# `dataset` points at the in-repo placeholder rows; a run points it at the built rows.
 # Launch:
 #   CUDA_VISIBLE_DEVICES=0 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True python scripts/training/sft.py <this config>
 # agent-docs/models/inkling2.md#inkling-2-mini
@@ -15,8 +19,10 @@ model_name_or_path: thinkingmachines/Inkling-2-Mini
 pad_token: "<|endoftext|>"  # the release's tokenizer names no pad (nor eos) token, and packed rows still pad the tail
 moe_balancing: none  # the experts are frozen, so there is no routing to balance
 
-# --- LoRA (the default r=16, alpha 32, on the text tower's attention, the vision tower's also names q/k/v_proj) ---
+# --- LoRA (r32 on the text tower's attention, the vision tower's also names q/k/v_proj; r16 at 1e-4 underfits) ---
 use_peft: true
+lora_r: 32
+lora_alpha: 64
 lora_dropout: 0.0
 lora_target_modules: '.*language_model\.layers\.\d+\.self_attn\.(q_proj|k_proj|v_proj|relative_position_bias|o_proj)\.linear'
 
@@ -38,14 +44,14 @@ gradient_checkpointing_kwargs:
   use_reentrant: true
 
 # --- Optimizer & LR ---
-learning_rate: 1.0e-04
+learning_rate: 2.0e-04
 lr_scheduler_type: cosine
-warmup_steps: 8
-num_train_epochs: 2.0
+warmup_steps: 5
+num_train_epochs: 1.0
 
 # --- Checkpointing & eval ---
 output_dir: checkpoints/inkling2-mini-constraints-lora
 save_total_limit: 2
 eval_strategy: steps
-eval_steps: 50
+eval_steps: 25
 logging_steps: 1

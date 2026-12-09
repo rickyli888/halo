@@ -3,7 +3,8 @@
 # Rows come from scripts/constraint_following/: rollouts.py samples 8 answers per task from the SFT model
 # (inkling2-mini-constraints-lora.yaml, merged into Mini with merge_peft_adapters.py), faithfulness.py has White
 # Circle judge each one, and `cli.py grpo` writes one group per task with reward = fraction of rules met x
-# faithfulness, `reasoning_effort: none` on each row so the template renders thinking off as the rollouts ran.
+# faithfulness (`--all_pass_bonus` adds a bonus for meeting every rule), with `reasoning_effort: low` on each row and
+# each answer's reasoning under `reasoning_content` (`--reasoning_effort low --with_reasoning`), as the rollouts ran.
 # pipeline.py's grpo step points `dataset` at those rows and `model_name_or_path` at the merged SFT model; `dataset`
 # here names the in-repo placeholder groups.
 # A prompt runs to about 4.4k tokens with the trimmed page, an answer to 2k, so a row stays under 9.2k tokens, the
