@@ -101,7 +101,8 @@ def test_real_shapes_match_fp64_no_worse_than_mem_efficient(rows: list[list[int]
 
 def test_the_dispatch_takes_exactly_the_calls_it_serves():
     """Unmasked causal and document-causal calls, fp32 under bf16 autocast included, run the kernel; a padded row, fp32
-    outside autocast, a cross-attention call and ``HALO_WIDE_HEAD_FLASH=0`` do not."""
+    outside autocast, a cross-attention call, a query strided along its head dimension, which the kernel reads as
+    contiguous, and ``HALO_WIDE_HEAD_FLASH=0`` do not."""
     seq = 300
     generator = torch.Generator(device="cuda").manual_seed(0)
     q = _rms_normed(2, 4, seq, DIM, generator=generator)
@@ -116,6 +117,7 @@ def test_the_dispatch_takes_exactly_the_calls_it_serves():
         ("padded", (q, k, k, padded), {}, False),
         ("fp32", (q.float(), k.float(), k.float(), None), {}, False),
         ("cross-attention", (q[:, :, :8], k, k, None), {}, False),
+        ("strided head dimension", (q.transpose(-1, -2).contiguous().transpose(-1, -2), k, k, None), {}, False),
         ("switched off", (q, k, k, None), {"off": True}, False),
     ]
     for label, inputs, options, served in cases:

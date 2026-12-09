@@ -57,11 +57,12 @@ def _fits_shared_memory(device: torch.device, head_dim: int, element_bytes: int)
 
 def supports_wide_head_attention(query: torch.Tensor, key: torch.Tensor, value: torch.Tensor) -> bool:
     """CUDA self-attention in 16 bits, query/key and value of one power-of-two width whose tiles fit the GPU's shared
-    memory, query heads in whole groups over the K/V heads."""
+    memory and whose head dimension is contiguous, query heads in whole groups over the K/V heads."""
     head_dim = query.shape[-1]
     return (
         query.is_cuda
         and query.dtype in SUPPORTED_DTYPES
+        and query.stride(-1) == key.stride(-1) == value.stride(-1) == 1
         and key.dtype == value.dtype == query.dtype
         and key.shape[-1] == value.shape[-1] == head_dim
         and head_dim >= 64
