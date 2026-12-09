@@ -3,7 +3,8 @@
 the reserve free and its recompute the slot that pass filled, and nothing elsewhere; a replayed grouped GEMM returns
 the kept product without running the GEMM and takes the same gradient bit for bit; Inkling 2's EP layer asks for a slot
 only inside its routed compute and only for a frozen bf16 weight; a decoder layer runs without its checkpoint only once
-it has learned what a call of its length keeps and that fits, and then takes the checkpointed run's gradients."""
+it has learned what a call of its length keeps and that fits, keeps each call's decision, and takes the checkpointed
+run's gradients."""
 
 from types import SimpleNamespace
 from unittest import mock
@@ -143,13 +144,31 @@ def test_the_routed_compute_clears_the_flag_after_a_raise():
 
 def test_a_layer_runs_unchecked_only_once_its_length_is_learned_and_fits():
     layer = nn.Module()
-    hidden = SimpleNamespace(is_cuda=True, shape=torch.Size([2, 3, 8]), device=CUDA)
+    hidden = SimpleNamespace(shape=torch.Size([2, 3, 8]), device=CUDA)
     with mock.patch.object(families_inkling2, "fits_device_memory", return_value=True) as fits:
-        assert not families_inkling2._fits_unchecked(layer, (hidden,))
+        assert not families_inkling2._runs_unchecked(layer, (hidden,), None)
         layer.__dict__[families_inkling2._KEPT_BYTES_ATTR] = {6: 1000, 7: 1}
-        assert families_inkling2._fits_unchecked(layer, (hidden,))
+        assert families_inkling2._runs_unchecked(layer, (hidden,), None)
     reserve = families_inkling2._UNCHECKED_RESERVE_SHARE * inkling2_backward_reserve(6, 8)
     assert fits.call_args.args == (CUDA, 1000 + int(reserve))
+
+
+def test_a_planned_call_keeps_its_decision_and_each_pass_of_a_forward_takes_its_own():
+    """A CUDA graph replays the calls its capture ran, so a later step's free memory changes no decision."""
+    layer = nn.Module()
+    layer.__dict__[families_inkling2._KEPT_BYTES_ATTR] = {6: 1000}
+    hidden = SimpleNamespace(shape=torch.Size([2, 3, 8]), device=CUDA)
+
+    def forward(passes: int) -> list[bool]:
+        position_ids = torch.arange(3)[None]
+        return [families_inkling2._runs_unchecked(layer, (hidden,), position_ids) for _ in range(passes)]
+
+    with mock.patch.object(families_inkling2, "fits_device_memory", side_effect=[True, False]) as fits:
+        assert forward(2) == [True, False]
+        assert forward(2) == [True, False]
+    assert fits.call_count == 2
+    with mock.patch.object(families_inkling2, "fits_device_memory", return_value=True):
+        assert forward(3) == [True, False, True]
 
 
 def _tiny_mini():
@@ -171,7 +190,7 @@ def _gradients(unchecked: bool) -> dict[str, torch.Tensor]:
     )
     for layer in layers:
         layer._gradient_checkpointing_func = checkpoints
-    with mock.patch.object(families_inkling2, "_fits_unchecked", return_value=unchecked):
+    with mock.patch.object(families_inkling2, "_runs_unchecked", return_value=unchecked):
         model(input_ids=input_ids, labels=input_ids).loss.backward()
     assert all(layer.gradient_checkpointing for layer in layers), "a call left its layer's checkpointing off"
     return checkpoints.call_count, {name: p.grad for name, p in model.named_parameters() if p.grad is not None}

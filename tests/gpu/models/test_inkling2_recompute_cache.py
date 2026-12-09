@@ -1,9 +1,10 @@
 #!/usr/bin/env python
-"""The tiny Inkling-2-Mini in bf16 on the relative flash kernel and grouped experts at EP1, its experts frozen, under
-reentrant gradient checkpointing, two steps: with ``HALO_INKLING2_RECOMPUTE_CACHE`` the first step's recompute runs no
-attention forward kernel and only the backward's expert GEMMs, its loss and gradients equal the run without it bit for
-bit, and the second step, which has learned what each call keeps, runs every layer without its checkpoint and matches
-within rounding; with no device memory to spare it keeps nothing, recomputes everything and matches bit for bit."""
+"""The tiny Inkling-2-Mini on the relative flash kernel and grouped experts at EP1, its experts frozen, under reentrant
+gradient checkpointing, two steps: with ``HALO_INKLING2_RECOMPUTE_CACHE`` the first step's recompute runs no attention
+forward kernel and only the backward's expert GEMMs, its loss and gradients equal the run without it bit for bit, and
+the second step, which has learned what each call keeps, runs every layer without its checkpoint, with the same loss
+and, in fp32, gradients within rounding; with no device memory to spare it keeps nothing, recomputes everything and
+matches bit for bit."""
 
 import contextlib
 import os
@@ -34,11 +35,11 @@ KNOB = "HALO_INKLING2_RECOMPUTE_CACHE"
 BATCH, LENGTH = 2, 300
 
 
-def _model():
+def _model(dtype: torch.dtype):
     torch.manual_seed(0)
     model = tiny_family_model(TINY_MOE_FAMILIES["inkling2_loop_text"])
     excite_messages(model)
-    model = model.to(DEV, torch.bfloat16)
+    model = model.to(DEV, dtype)
     model.config._attn_implementation = INKLING2_RELATIVE_FLEX
     apply_ep_layers(model, single_process_ep_config(require_expert_count(model.config), use_grouped_gemm=True))
     for _, layer in named_ep_layers(model):
@@ -82,9 +83,9 @@ def _step(model, input_ids) -> tuple[torch.Tensor, dict[str, torch.Tensor], Coun
     return loss.detach(), grads, launches
 
 
-def _two_steps(knob: str) -> list[tuple]:
+def _two_steps(knob: str, dtype: torch.dtype = torch.bfloat16) -> list[tuple]:
     os.environ[KNOB] = knob
-    model = _model()
+    model = _model(dtype)
     input_ids = torch.randint(
         0,
         TINY_INKLING2_LOOP_TEXT["vocab_size"],
@@ -121,14 +122,22 @@ def check_cache_skips_the_recompute() -> None:
     assert second["forward checkpoint"] == 0, f"{second['forward checkpoint']} calls checkpointed with room to spare"
     assert second["backward attention"] == 0 and second["backward gemm"] == first["backward gemm"]
     assert torch.equal(cached[1][0], reference[1][0]), "the unchecked step's loss differs"
-    shares = []
-    for name, want_grad in reference[1][1].items():
-        got = cached[1][1][name]
-        # bf16 rounding: a parameter several calls use sums their gradients in another order.
-        gap = (got.float() - want_grad.float()).abs().max() / want_grad.float().abs().max()
-        assert gap <= 1e-2, f"{name}: {gap.item():.2e} of its largest gradient"
-        shares.append((got == want_grad).float().mean().item())
-    log(f"  unchecked step: bit-identical share of gradient values, lowest {min(shares):.4f}")
+
+
+def check_unchecked_step_matches_in_fp32() -> None:
+    """In fp32, where reordered sums differ by about 1e-6: in bf16 they differ by about 2e-2, while the checkpointed
+    run's own bf16 gradients sit about 0.3 from these fp32 ones."""
+    reference, cached = _two_steps("0", torch.float32), _two_steps("1", torch.float32)
+    assert cached[1][2]["forward checkpoint"] == 0, "premise: the second step runs every layer without its checkpoint"
+    assert torch.equal(cached[1][0], reference[1][0]), "the unchecked step's loss differs"
+    assert cached[1][1].keys() == reference[1][1].keys(), "other parameters took a gradient"
+    gaps = {
+        name: ((cached[1][1][name] - want).abs().max() / want.abs().max()).item()
+        for name, want in reference[1][1].items()
+    }
+    worst = max(gaps, key=gaps.get)
+    log(f"  unchecked fp32 step: largest gradient gap {gaps[worst]:.2e} of its largest value, {worst}")
+    assert gaps[worst] <= 1e-5, f"{worst}: {gaps[worst]:.2e} of its largest gradient"
 
 
 def check_no_room_keeps_nothing_bitwise() -> None:
@@ -149,6 +158,7 @@ def run(ctx) -> dict:
     register_inkling2_relative_flex()
     checks: dict[str, bool] = {}
     record_check(checks, "cache_skips_the_recompute", check_cache_skips_the_recompute)
+    record_check(checks, "unchecked_step_matches_in_fp32", check_unchecked_step_matches_in_fp32)
     record_check(checks, "no_room_keeps_nothing_bitwise", check_no_room_keeps_nothing_bitwise)
     return {"checks": checks}
 
