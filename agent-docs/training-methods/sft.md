@@ -144,6 +144,18 @@ python scripts/before_training/prepare_dataset.py \
 
 The training script detects the artifact from its `metadata.json`, skips tokenization, and holds the run to what was baked. `max_length`, `train_on_completions_only`, any render knob the YAML states and the chat template the checkpoint would export must agree with the bake, or startup raises. `ShardedDatasetLoader` then assigns shards by DP rank ([Pre-Processing](../data/dataset-preparation.md)).
 
+## Backbone CUDA graphs
+
+On one GPU, the SFT trainer replays the model's hidden-state backbone (the decoder stack whose last hidden state the head projects) from two CUDA graphs: its forward, and its backward into the trainable parameters (`halo/trainers/forward_graphs.py`). A step whose time goes to launching many small kernels, such as a LoRA run at short lengths, then issues two graph launches for the backbone. The head, the loss, clipping and the optimizer stay eager, so loss scaling and gradient accumulation are unchanged, and the gradients reach `.grad` through autograd.
+
+- **When it captures.** The first training call of each input signature (shapes, strides and scalar arguments) runs once eagerly on a side stream, then captures and replays. A capture holds the structural inputs it saw (`position_ids` and a mask that masks something), and each later call compares them on the device first: a batch that differs captures again. An all-ones `attention_mask` is dropped before the backbone, as transformers' mask builders drop it. Two signatures stay cached.
+- **What runs eagerly.** A multi-rank run, eval, a call under `no_grad`, a positional argument, an input that is not a CUDA tensor or a scalar, and any signature whose capture failed. A capture fails on a host read inside the backbone (`.item()`, `nonzero`, a data-dependent branch); the warning carries the traceback that names it, and that signature runs eagerly from then on. An out-of-memory during a capture also drops every cached pair.
+- **Reentrant checkpointing.** A reentrant checkpoint's inner backward accumulates the parameter gradients into `.grad` and never returns them through `autograd.grad`, so the backward is captured with `.backward()` into static gradient buffers. Each replay zeroes them, replays and hands autograd a copy; the live `.grad` is restored around the capture.
+- **Exactness.** A replay runs the kernels the capture recorded, on the same inputs, so a step equals the eager step. `tests/gpu/trainers/sft/test_forward_graphs.py` holds losses and adapter gradients to eager ones bit for bit, through reentrant checkpointing, gradient accumulation, new positions, a padded mask, a second shape and a backbone that cannot be captured.
+- **Measured.** Inkling-2-Mini LoRA at 1,024 tokens and batch 1 on one B200: 0.293 s a step against 0.370 s eager, with the same losses to the bit over 15 steps and the same peak memory.
+
+`HALO_FORWARD_GRAPHS=0` runs the backbone eagerly.
+
 ## Testing a setup
 
 Smoke the config first: cut `max_length`, set `max_steps: 5`, launch on 2 GPUs. `examples/sft/deepseek_v4/v4-tiny-random-smoke-ep.yaml` is a tiny-model EP smoke needing no production checkpoint; materialize its tiny checkpoint first with `build_tiny_family_checkpoint` (`tests/common/tiny_models.py`, steps in the recipe header).
