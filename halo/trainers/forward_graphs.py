@@ -22,11 +22,6 @@ logger = logging.getLogger(__name__)
 _MAX_CACHED = 2
 # Token inputs carry data; every other integer or boolean tensor input is structure the capture specializes on.
 _TOKEN_INPUTS = frozenset({"input_ids"})
-_INSTALLED_ATTR = "_halo_forward_graphs"
-
-
-def forward_graphs_enabled() -> bool:
-    return env_flag("HALO_FORWARD_GRAPHS", True)
 
 
 @dataclass(slots=True)
@@ -97,17 +92,10 @@ def _without_full_mask(kwargs: dict[str, object]) -> dict[str, object]:
 
 
 class ForwardGraphs:
-    """Runs a backbone's forward from a captured graph pair when the call can be captured, else eagerly.
-
-    A launch-bound step (many small kernels, the GPU idle between them) replays two graphs for the decoder stack: its
-    forward, and the backward from its hidden states into its trainable parameters. The head, the loss and everything
-    after stay eager, so loss scaling, gradient accumulation, clipping, the optimizer and the metrics run unchanged, and
-    the parameter gradients reach ``.grad`` through autograd. A replay runs the kernels the capture recorded on the same
-    inputs.
-
-    A graph specializes on its inputs' shapes and on the values of the structural ones (positions, masks): those are
-    compared on the device before each replay, and a batch that differs recaptures. A signature whose capture fails
-    runs eagerly from then on; an out-of-memory during a capture also drops every cached pair."""
+    """Runs a backbone's forward, and the backward from its hidden states into its trainable parameters, from a captured
+    graph pair when the call can be captured, else eagerly. A pair specializes on its inputs' shapes and structural
+    values (positions, masks), compared on the device before each replay: a batch that differs recaptures, a signature
+    whose capture fails runs eagerly from then on, and an out-of-memory during a capture drops every cached pair."""
 
     def __init__(self, backbone: nn.Module, forward: Callable[..., object]):
         self._backbone = backbone
@@ -135,7 +123,7 @@ class ForwardGraphs:
 
     def _applies(self) -> bool:
         return (
-            forward_graphs_enabled()
+            env_flag("HALO_FORWARD_GRAPHS", True)
             and self._backbone.training
             and torch.is_grad_enabled()
             and not is_multi_rank_run()
@@ -256,8 +244,6 @@ def install_forward_graphs(model: nn.Module) -> None:
     """Route ``model``'s hidden-state backbone through :class:`ForwardGraphs`; idempotent, and a no-op on a model with
     no such backbone."""
     backbone = hidden_state_backbone(model)
-    if backbone is None or isinstance(getattr(backbone, _INSTALLED_ATTR, None), ForwardGraphs):
+    if backbone is None or isinstance(backbone.forward, ForwardGraphs):
         return
-    graphs = ForwardGraphs(backbone, backbone.forward)
-    setattr(backbone, _INSTALLED_ATTR, graphs)
-    backbone.forward = graphs
+    backbone.forward = ForwardGraphs(backbone, backbone.forward)

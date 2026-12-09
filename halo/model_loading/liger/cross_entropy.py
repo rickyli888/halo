@@ -166,13 +166,6 @@ def _fused_causal_lm_loss(
     return loss, token_accuracy
 
 
-def _head_logits(lm_head: nn.Module, fp32_logits: bool, hidden_states: torch.Tensor) -> torch.Tensor:
-    """The output embedding's logits, cast to fp32 ahead of the head transform where the family's head casts, as its
-    softcap then runs in fp32."""
-    logits = lm_head(hidden_states)
-    return logits.float() if fp32_logits else logits
-
-
 def build_lce_forward(router_aux_loss_in_head: bool = False, fp32_logits: bool = False) -> Callable:
     """A fused-loss ``forward`` applying the family's head transform. A logit scale folds onto the hidden states
     (``(s·h) @ Wᵀ == s·(h @ Wᵀ)``), bit-exact in bf16 for power-of-two scales; the softcap runs in the kernel.
@@ -225,7 +218,8 @@ def build_lce_forward(router_aux_loss_in_head: bool = False, fp32_logits: bool =
                 self, transform, kept_hidden_states, labels, shift_labels, kwargs
             )
         else:
-            logits = transform.project(functools.partial(_head_logits, self.lm_head, fp32_logits), kept_hidden_states)
+            head = (lambda hidden: self.lm_head(hidden).float()) if fp32_logits else self.lm_head
+            logits = transform.project(head, kept_hidden_states)
             if labels is not None or shift_labels is not None:
                 loss = self.loss_function(
                     logits=logits, labels=labels, shift_labels=shift_labels, vocab_size=logits.shape[-1], **kwargs

@@ -1,8 +1,8 @@
 #!/usr/bin/env python
-"""Which form Inkling 2's L2 clips and short convolutions take: the layer kernels on CUDA under
-``HALO_INKLING2_KERNELS``, with the module's own frozen parameters and scalars, and upstream's forward with the knob off
-or a trained parameter; and the load-time warm-up of every kernel layout of a tiny Inkling-2-Mini. The kernels
-themselves run in ``tests/cpu/kernels/`` and ``tests/gpu/models/test_inkling2_layer_kernels.py``."""
+"""Which form Inkling 2's attention residuals, L2 clips and short convolutions take: the kernels on CUDA under
+``HALO_INKLING2_KERNELS``, with the module's own frozen parameters and scalars, and upstream's forms with the knob off,
+under autocast, past the residual kernel's state count or with a trained parameter; and the load-time warm-up of every
+kernel layout of a tiny Inkling-2-Mini. The kernels themselves run in ``tests/cpu/kernels/`` and ``tests/gpu/models``."""
 
 import math
 from types import SimpleNamespace
@@ -10,9 +10,13 @@ from types import SimpleNamespace
 import pytest
 import torch
 import transformers.models.inkling2_loop.modeling_inkling2_loop as loop
+from transformers.models.inkling2.modeling_inkling2 import Inkling2BlockAttentionResidual
 
+from halo.kernels.attention_residual import MAX_STATES
+from halo.models import kernel_warmups
 from halo.models.families import inkling2
 from halo.models.families.inkling2 import (
+    _block_attention_residual_forward,
     _layer_kernel_warmups,
     apply_inkling2_patches,
     warm_inkling2_layer_kernels,
@@ -20,7 +24,7 @@ from halo.models.families.inkling2 import (
 from tests.common.inkling2 import tiny_inkling2_loop_config
 
 KNOB = "HALO_INKLING2_KERNELS"
-HEADS, WIDTH, CHANNELS, KERNEL = 2, 8, 16, 4
+HEADS, WIDTH, CHANNELS, KERNEL, HIDDEN = 2, 8, 16, 4, 32
 
 
 class _ReportsCuda(torch.Tensor):
@@ -39,11 +43,44 @@ def kernel_calls(monkeypatch):
     calls = []
     for name in ("l2_clip", "short_convolution"):
         monkeypatch.setattr(inkling2, name, lambda x, *args, _name=name: calls.append((_name, args)) or x)
+
+    def residual(block_states, partial, queries, eps):
+        calls.append(("attention_residual", (block_states.shape[-2], tuple(queries.shape), eps)))
+        return torch.zeros(*partial.shape[:-1], queries.shape[0], HIDDEN)
+
+    monkeypatch.setattr(inkling2, "attention_residual", residual)
     return calls
 
 
 def _states(*shape: int) -> torch.Tensor:
     return torch.randn(*shape, dtype=torch.bfloat16).as_subclass(_ReportsCuda)
+
+
+def _residual_call(blocks: int):
+    config = SimpleNamespace(
+        hidden_size=HIDDEN, loop_layer_index_start=2, loop_layer_index_end=4, _attn_implementation="eager"
+    )
+    module = Inkling2BlockAttentionResidual(config, num_queries=3)
+    block_states = torch.randn(2, 5, blocks, HIDDEN).as_subclass(_ReportsCuda)
+    partial = torch.randn(2, 5, HIDDEN).as_subclass(_ReportsCuda)
+    return module, _block_attention_residual_forward(module, block_states, partial)
+
+
+def test_a_residual_runs_the_kernel_under_the_knob(kernel_calls):
+    module, outputs = _residual_call(4)
+    assert kernel_calls == [("attention_residual", (4, (3, HIDDEN), module.norm.eps))]
+    assert len(outputs) == 3
+
+
+@pytest.mark.parametrize("off", ["knob", "autocast", "states"])
+def test_the_knob_off_autocast_or_too_many_states_run_the_residual_matmuls(kernel_calls, monkeypatch, off):
+    """Under autocast upstream's matmuls run in the autocast dtype, which the fp32 kernel does not compute."""
+    if off == "knob":
+        monkeypatch.setenv(KNOB, "0")
+    if off == "autocast":
+        monkeypatch.setattr(torch, "is_autocast_enabled", lambda device_type=None: True)
+    _residual_call(MAX_STATES if off == "states" else 4)
+    assert kernel_calls == []
 
 
 def _clips():
@@ -116,17 +153,21 @@ def test_the_knob_off_or_a_trained_parameter_runs_upstream(kernel_calls, monkeyp
     assert [args for _, args in kernel_calls] == ([] if off == "knob" else [(3.0,)])
 
 
-def test_the_warm_up_covers_every_layer_kernel_layout():
-    """Tiny Mini's sliding and full layers: the static and dynamic convolutions, the query and relative-bias clips with
-    and without the log-scale, the key clip, and the message gates; each layout once."""
+def test_the_warm_up_covers_every_kernel_layout():
+    """Tiny Mini's sliding and full layers: the attention residuals at one, three and four queries, the static and
+    dynamic convolutions, the query and relative-bias clips with and without the log-scale, the key clip, and the
+    message gates; each layout once."""
     apply_inkling2_patches()
     model = loop.Inkling2LoopForConditionalGeneration(tiny_inkling2_loop_config())
     warmups = {}
     for module in model.modules():
         warmups.update(_layer_kernel_warmups(module, torch.bfloat16))
     text = tiny_inkling2_loop_config().text_config
-    kinds = sorted((key[0], key[4] if key[0] == "l2 clip" else None) for key in warmups)
+    kinds = sorted((key[0], key[4] if key[0] in ("attention residual", "l2 clip") else None) for key in warmups)
     assert kinds == [
+        ("attention residual", 1),
+        ("attention residual", 3),
+        ("attention residual", 4),
         ("dynamic convolution", None),
         ("l2 clip", text.d_rel),
         ("l2 clip", text.d_rel),
@@ -154,6 +195,7 @@ def test_the_warm_up_skips_a_model_off_cuda(monkeypatch):
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     calls = []
     for name in (
+        "warm_attention_residual_kernels",
         "warm_short_convolution_kernels",
         "warm_l2_clip_kernels",
         "warm_message_gate_kernels",
@@ -162,6 +204,12 @@ def test_the_warm_up_skips_a_model_off_cuda(monkeypatch):
         monkeypatch.setattr(inkling2, name, lambda *args: calls.append(args))
     warm_inkling2_layer_kernels(loop.Inkling2LoopForConditionalGeneration(tiny_inkling2_loop_config()))
     assert calls == []
+
+
+def test_the_patches_register_the_warm_up(monkeypatch):
+    monkeypatch.setattr(kernel_warmups, "_warmups", [])
+    apply_inkling2_patches()
+    assert kernel_warmups._warmups == [warm_inkling2_layer_kernels]
 
 
 if __name__ == "__main__":

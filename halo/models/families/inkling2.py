@@ -7,7 +7,6 @@ one launch per direction each, else as upstream's ops."""
 from __future__ import annotations
 
 import functools
-import itertools
 import logging
 import math
 
@@ -24,7 +23,6 @@ from halo.kernels.l2_clip import l2_clip, warm_l2_clip_kernels
 from halo.kernels.message_gate import message_gate_input, message_gate_mix, warm_message_gate_kernels
 from halo.kernels.short_convolution import short_convolution, warm_short_convolution_kernels
 from halo.kernels.sigmoid_gate import sigmoid_gate, warm_sigmoid_gate_kernels
-from halo.log import warn_once
 from halo.models.attention.inkling2_relative_flex import (
     INKLING2_RELATIVE_FLEX,
     RESTARTS_ATTR,
@@ -36,7 +34,6 @@ from halo.models.introspection.param_roles import FP32_INTERLAYER_RESIDUAL_ATTR
 from halo.models.kernel_warmups import register_kernel_warmup
 from halo.models.segment_markers import positions_restart
 from halo.models.upstream.upstream_guard import takes_legacy_cache_names, verify_upstream_parameters
-from halo.runtime.ranks import is_global_main_process
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +72,7 @@ _GATED_OUTPUT_PROJECTION_CLASSES = _family_classes("GatedOutputProjection")
 _FUSED_NORM_DTYPES = (torch.bfloat16, torch.float16, torch.float32)
 
 # Per decoder layer, by tokens per call: the bytes a training call keeps for its backward without its checkpoint.
-_KEPT_BYTES_ATTR = "_inkling2_unchecked_bytes"
+_UNCHECKED_BYTES_ATTR = "_inkling2_unchecked_bytes"
 # Per decoder layer, by tokens per call and the call's place among the layer's calls in one forward: whether it runs
 # without its checkpoint. Fixed once decided, so every later step, and a CUDA graph captured on one, runs the same calls.
 _UNCHECKED_PLAN_ATTR = "_inkling2_unchecked_plan"
@@ -83,8 +80,6 @@ _UNCHECKED_PLAN_ATTR = "_inkling2_unchecked_plan"
 _LAYER_CALLS_ATTR = "_inkling2_layer_calls"
 # The multiple of the backward's reserve a call run without its checkpoint leaves free, above every recompute cache's.
 _UNCHECKED_RESERVE_SHARE = 2.0
-
-_warned_residual_fallbacks: set[int] = set()
 
 
 def _router_forward(self, hidden_states: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -100,8 +95,8 @@ def _router_forward(self, hidden_states: torch.Tensor) -> tuple[torch.Tensor, to
 
 
 def uses_inkling2_kernels() -> bool:
-    """Read per call, so a test or an A/B toggles without reinstalling. Under autocast upstream's matmuls run in the
-    autocast dtype, which neither fused path computes, so autocast takes upstream's forms."""
+    """Under autocast upstream's matmuls run in the autocast dtype, which neither fused path computes, so autocast
+    takes upstream's forms."""
     return env_flag("HALO_INKLING2_KERNELS", True) and not torch.is_autocast_enabled("cuda")
 
 
@@ -121,20 +116,8 @@ def _attention_residual(self, block_states, partial_block_states, queries):
     ``[..., queries, hidden]`` fp32. Upstream routes this through the attention interface, which runs the eager
     attention for this family, the same two matmuls and softmax as the fallback here; on CUDA one Triton kernel per
     direction computes it without the fp32 ``[..., blocks, hidden]`` stack and its normalized copy."""
-    states = block_states.shape[-2] + 1
-    if partial_block_states.is_cuda and uses_inkling2_kernels():
-        if states <= MAX_STATES:
-            return attention_residual(block_states, partial_block_states, queries, self.norm.eps)
-        if is_global_main_process():
-            warn_once(
-                logger,
-                _warned_residual_fallbacks,
-                states,
-                "%s reads %d block states, past the attention-residual kernel's %d; it runs as matmuls.",
-                type(self).__name__,
-                states,
-                MAX_STATES,
-            )
+    if partial_block_states.is_cuda and uses_inkling2_kernels() and block_states.shape[-2] < MAX_STATES:
+        return attention_residual(block_states, partial_block_states, queries, self.norm.eps)
     stacked_states = torch.cat([block_states, partial_block_states.unsqueeze(-2)], dim=-2).float()
     stacked_states = self.norm(stacked_states)
     hidden_size = stacked_states.shape[-1]
@@ -328,7 +311,7 @@ def _learning_kept_bytes(layer: nn.Module, hidden_states: torch.Tensor, call):
         return out
     if slot is not None:
         kept += slot["first pass"]
-    learned = layer.__dict__.setdefault(_KEPT_BYTES_ATTR, {})
+    learned = layer.__dict__.setdefault(_UNCHECKED_BYTES_ATTR, {})
     tokens = hidden_states.shape[:-1].numel()
     # A looped layer's later passes also keep their messages' gradient paths, so the largest call sets the estimate.
     learned[tokens] = max(learned.get(tokens, 0), kept)
@@ -355,18 +338,20 @@ def _decoder_layer_call(self, *args, **kwargs):
 
 def _runs_unchecked(layer: nn.Module, args: tuple, position_ids: torch.Tensor | None) -> bool:
     """Whether this call runs without its checkpoint: decided on the first call of its length and place in the forward
-    once the layer has learned what such a call keeps (:func:`_fits_unchecked`), then the same on every later step."""
+    once the layer has learned what such a call keeps and it fits the device past the backward's reserve, then the same
+    on every later step."""
     if not args or not uses_inkling2_recompute_cache():
         return False
     hidden_states = args[0]
     tokens = hidden_states.shape[:-1].numel()
     key = (tokens, _layer_call_index(layer, position_ids))
-    kept = layer.__dict__.get(_KEPT_BYTES_ATTR, {}).get(tokens)
+    kept = layer.__dict__.get(_UNCHECKED_BYTES_ATTR, {}).get(tokens)
     if kept is None:
         return False
     plan = layer.__dict__.setdefault(_UNCHECKED_PLAN_ATTR, {})
     if key not in plan:
-        plan[key] = _fits_unchecked(hidden_states, kept)
+        reserve = _UNCHECKED_RESERVE_SHARE * inkling2_backward_reserve(tokens, hidden_states.shape[-1])
+        plan[key] = fits_device_memory(hidden_states.device, kept + int(reserve))
     return plan[key]
 
 
@@ -381,13 +366,6 @@ def _layer_call_index(layer: nn.Module, position_ids: torch.Tensor | None) -> in
     index = calls.get(id(layer), 0)
     calls[id(layer)] = index + 1
     return index
-
-
-def _fits_unchecked(hidden_states: torch.Tensor, kept: int) -> bool:
-    """Whether ``kept`` bytes fit the device past twice the backward's reserve, below every recompute cache's."""
-    tokens = hidden_states.shape[:-1].numel()
-    reserve = _UNCHECKED_RESERVE_SHARE * inkling2_backward_reserve(tokens, hidden_states.shape[-1])
-    return fits_device_memory(hidden_states.device, kept + int(reserve))
 
 
 def crossing_taps(position_ids: torch.Tensor, kernel_size: int) -> tuple[tuple[int, torch.Tensor], ...]:
@@ -628,31 +606,6 @@ def _patch_module(modeling, prefix: str, decoder_layers: tuple[str, ...]) -> Non
         layer.__call__ = _decoder_layer_call
 
 
-def inkling2_residual_layouts(model: nn.Module) -> set[tuple[torch.device, int, int]]:
-    """``(device, hidden size, queries per call)`` of each attention residual of ``model``."""
-    return {
-        (module.query.device, module.query.shape[-1], 1 if module.query.dim() == 1 else module.query.shape[-2])
-        for module in model.modules()
-        if isinstance(module, _RESIDUAL_CLASSES)
-    }
-
-
-def warm_inkling2_residual_kernels(model: nn.Module) -> None:
-    """Compile the attention-residual kernels each CUDA residual of ``model`` launches, for block states in the input
-    embedding's dtype (bf16 and fp32 on a model without one), so no step compiles one. Rank-local; a no-op with the
-    knob off."""
-    if not uses_inkling2_kernels() or not torch.cuda.is_available():
-        return
-    layouts = sorted((layout for layout in inkling2_residual_layouts(model) if layout[0].type == "cuda"), key=str)
-    if not layouts:
-        return
-    embeddings = model.get_input_embeddings() if hasattr(model, "get_input_embeddings") else None
-    block_dtypes = (embeddings.weight.dtype,) if embeddings is not None else (torch.bfloat16, torch.float32)
-    for (device, hidden, queries), block_dtype in itertools.product(layouts, block_dtypes):
-        warm_attention_residual_kernels(device, block_dtype, hidden, queries)
-    logger.info(f"Compiled the attention-residual kernels of {len(layouts)} residual layout(s) (forward and backward)")
-
-
 def _output_dtype(linear: nn.Module, dtype: torch.dtype) -> torch.dtype:
     """``linear``'s output dtype for ``dtype`` inputs: its weight's, or the input's over a quantized weight."""
     return linear.weight.dtype if linear.weight.is_floating_point() else dtype
@@ -660,6 +613,11 @@ def _output_dtype(linear: nn.Module, dtype: torch.dtype) -> torch.dtype:
 
 def _layer_kernel_warmups(module: nn.Module, dtype: torch.dtype) -> dict[tuple, functools.partial]:
     """The layer-kernel warm-up ``module`` needs for ``dtype`` inputs, keyed by what its kernels compile on."""
+    if isinstance(module, _RESIDUAL_CLASSES):
+        device, hidden = module.query.device, module.query.shape[-1]
+        queries = 1 if module.query.dim() == 1 else module.query.shape[-2]
+        key = ("attention residual", device, dtype, hidden, queries)
+        return {key: functools.partial(warm_attention_residual_kernels, device, dtype, hidden, queries)}
     if isinstance(module, _SHORT_CONVOLUTION_CLASSES):
         taps = module.conv1d.weight.squeeze(1)
         key = ("static convolution", taps.device, dtype, taps.dtype, taps.shape[1])
@@ -695,9 +653,9 @@ def _layer_kernel_warmups(module: nn.Module, dtype: torch.dtype) -> dict[tuple, 
 
 
 def warm_inkling2_layer_kernels(model: nn.Module) -> None:
-    """Compile the short-convolution, L2-clip, output-gate and message-gate kernels each CUDA module of ``model``
-    launches, for inputs in the input embedding's dtype, so no step compiles one. Rank-local; a no-op with the knob
-    off."""
+    """Compile the attention-residual, short-convolution, L2-clip, output-gate and message-gate kernels each CUDA module
+    of ``model`` launches, for inputs in the input embedding's dtype, so no step compiles one. Rank-local; a no-op with
+    the knob off."""
     if not uses_inkling2_kernels() or not torch.cuda.is_available():
         return
     embeddings = model.get_input_embeddings() if hasattr(model, "get_input_embeddings") else None
@@ -714,7 +672,6 @@ def warm_inkling2_layer_kernels(model: nn.Module) -> None:
 
 def apply_inkling2_patches() -> None:
     """Inkling 2's and Inkling-2-Mini's modules, each patched once, and the kernels' warm-ups registered."""
-    register_kernel_warmup(warm_inkling2_residual_kernels)
     register_kernel_warmup(warm_inkling2_layer_kernels)
     _patch_module(inkling2_modeling, "Inkling2", ("SlidingDecoderLayer", "FullDecoderLayer"))
     message_residual = inkling2_loop_modeling.Inkling2LoopMessageAttentionResidual
