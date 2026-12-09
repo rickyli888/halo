@@ -1,0 +1,11 @@
+{
+  "finding": "Every near-duplicate (8-gram containment >= 0.5, max 0.79) is a proofread FLAG_TWIN item: its paragraph is three of the eight fixed TYPO_SENTENCES, which training rows draw from too. No exact match; no other intent has a near-duplicate.",
+  "eval_seed_20261209_near_duplicates": ["in_distribution-20261209-f3-flag_twin", "in_distribution-20261209-f23-flag_twin", "in_distribution-20261209-f31-flag_twin", "in_distribution-20261209-f59-flag_twin"],
+  "fresh_seed_1664885306_near_duplicates": 5,
+  "v2_sft_end_to_end_paired_ci": {
+    "all_480_items": {"base": 0.523, "new": 0.582, "difference": 0.059, "ci_low": 0.039, "ci_high": 0.081},
+    "without_the_4_near_duplicates": {"base": 0.522, "new": 0.582, "difference": 0.06, "ci_low": 0.038, "ci_high": 0.081},
+    "without_all_14_proofread_items": {"base": 0.504, "new": 0.563, "difference": 0.058, "ci_low": 0.038, "ci_high": 0.081}
+  },
+  "near_duplicates_success": "base and v2 adapter both succeed on all 4 near-duplicate items in all 3 seeds"
+}

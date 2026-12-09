@@ -1,0 +1,124 @@
+{
+  "sft-v2-train.jsonl vs eval items seed 20261209": {
+    "eval_prompts": 480,
+    "training_rows": 1931,
+    "exact_matches": [],
+    "near_duplicates": [
+      "in_distribution-20261209-f23-flag_twin",
+      "in_distribution-20261209-f3-flag_twin",
+      "in_distribution-20261209-f31-flag_twin",
+      "in_distribution-20261209-f59-flag_twin"
+    ],
+    "shorter_than_8_words": 6,
+    "prompt_8gram_containment": {
+      "mean": 0.0106,
+      "p95": 0.0,
+      "max": 0.7917,
+      "share_above_0": 0.0295
+    },
+    "row_8gram_containment": {
+      "mean": 0.0108,
+      "p95": 0.0,
+      "max": 0.7917,
+      "share_above_0": 0.0295
+    },
+    "max_8gram_jaccard": {
+      "mean": 0.0049,
+      "p95": 0.0,
+      "max": 0.6923,
+      "share_above_0": 0.0295
+    }
+  },
+  "sft-v2-train.jsonl vs eval items seed 1664885306": {
+    "eval_prompts": 480,
+    "training_rows": 1931,
+    "exact_matches": [],
+    "near_duplicates": [
+      "in_distribution-1664885306-f11-flag_twin",
+      "in_distribution-1664885306-f19-flag_twin",
+      "in_distribution-1664885306-f23-flag_twin",
+      "in_distribution-1664885306-f31-flag_twin",
+      "in_distribution-1664885306-f55-flag_twin"
+    ],
+    "shorter_than_8_words": 8,
+    "prompt_8gram_containment": {
+      "mean": 0.0135,
+      "p95": 0.0,
+      "max": 0.7727,
+      "share_above_0": 0.0381
+    },
+    "row_8gram_containment": {
+      "mean": 0.0139,
+      "p95": 0.0,
+      "max": 0.7727,
+      "share_above_0": 0.0381
+    },
+    "max_8gram_jaccard": {
+      "mean": 0.0052,
+      "p95": 0.0,
+      "max": 0.4,
+      "share_above_0": 0.0381
+    }
+  },
+  "grpo-v1-train.jsonl vs eval items seed 20261209": {
+    "eval_prompts": 480,
+    "training_rows": 1970,
+    "exact_matches": [],
+    "near_duplicates": [
+      "in_distribution-20261209-f23-flag_twin",
+      "in_distribution-20261209-f3-flag_twin",
+      "in_distribution-20261209-f31-flag_twin",
+      "in_distribution-20261209-f59-flag_twin"
+    ],
+    "shorter_than_8_words": 6,
+    "prompt_8gram_containment": {
+      "mean": 0.0106,
+      "p95": 0.0,
+      "max": 0.7917,
+      "share_above_0": 0.0295
+    },
+    "row_8gram_containment": {
+      "mean": 0.0108,
+      "p95": 0.0,
+      "max": 0.7917,
+      "share_above_0": 0.0295
+    },
+    "max_8gram_jaccard": {
+      "mean": 0.0049,
+      "p95": 0.0,
+      "max": 0.6923,
+      "share_above_0": 0.0295
+    }
+  },
+  "grpo-v1-train.jsonl vs eval items seed 1664885306": {
+    "eval_prompts": 480,
+    "training_rows": 1970,
+    "exact_matches": [],
+    "near_duplicates": [
+      "in_distribution-1664885306-f11-flag_twin",
+      "in_distribution-1664885306-f19-flag_twin",
+      "in_distribution-1664885306-f23-flag_twin",
+      "in_distribution-1664885306-f31-flag_twin",
+      "in_distribution-1664885306-f55-flag_twin"
+    ],
+    "shorter_than_8_words": 8,
+    "prompt_8gram_containment": {
+      "mean": 0.0135,
+      "p95": 0.0,
+      "max": 0.7727,
+      "share_above_0": 0.0381
+    },
+    "row_8gram_containment": {
+      "mean": 0.0138,
+      "p95": 0.0,
+      "max": 0.7727,
+      "share_above_0": 0.0381
+    },
+    "max_8gram_jaccard": {
+      "mean": 0.0052,
+      "p95": 0.0,
+      "max": 0.4,
+      "share_above_0": 0.0381
+    }
+  }
+}
