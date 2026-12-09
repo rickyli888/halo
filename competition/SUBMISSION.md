@@ -38,7 +38,7 @@ gain is within noise. Training seed 42.
 - Rule kinds on seed 0: word count 0.8 to 0.873, numbered list 0.875 to 1.0, markdown table 0.842 to 0.877, uppercase
   0.588 to 0.618, bold highlights 0.9 to 0.94, excluded keywords 0.929 to 0.976; quote from document 1.0 to 0.905,
   paragraph count 1.0 to 0.885, no commas 1.0 to 0.929.
-- Base model on the general panel: GSM8K 0.96, MMLU 0.91, IFEval strict 0.84 and loose 0.87. Not run on the adapter.
+- General panel at seed 0, base vs adapter: GSM8K 0.96 vs 0.96, MMLU 0.91 vs 0.87, IFEval strict 0.84 vs 0.81 and loose 0.86 vs 0.85. None is significant (MMLU McNemar p = 0.125, IFEval strict p = 0.39), but every MMLU change goes against the adapter.
 
 ## How to reproduce
 
@@ -66,7 +66,7 @@ line pointed at the SFT rows. `scripts/constraint_following/hf_jobs.py` runs eve
 The strict gain is within noise, and answers cut off at the token limit rise: the adapter more often counts words
 or sentences in its reasoning until it runs out of tokens. Halo trains over the experts dequantized to bf16 while
 vLLM serves them in NVFP4. The eval has 176 tasks on 44 pages, English only, scored by our own rule checkers. The
-general panel ran on the base model only.
+general panel is one seed of 100 items per set, so it can only catch a large drop.
 
 ## Acknowledgment
 
