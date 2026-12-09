@@ -2,7 +2,7 @@
 """The wide-head attention on Gemma 4's 512-wide global layers: at the real shape, unpacked and packed over several
 backward chunks, output and input gradients within 1.5x mem-efficient SDPA's error against fp64; which calls the
 sdpa_flex_sliding dispatch hands it; and a warmed bf16 Gemma 4 within SDPA's noise floor with no compile after the
-warm-up."""
+warm-up. The kernel is off by default, so every check runs under ``HALO_WIDE_HEAD_FLASH=1``."""
 
 from unittest.mock import patch
 
@@ -191,6 +191,7 @@ def test_a_warmed_bf16_gemma4_stays_within_the_sdpa_noise_floor_and_compiles_not
 
 
 @gpu_test_main(exact_world_size=1, prefix="wide_head_attention")
+@patch.dict("os.environ", {"HALO_WIDE_HEAD_FLASH": "1"})
 def run(ctx) -> dict:
     checks: dict[str, bool] = {}
     for rows, packed in ((ROWS, False), (PACKED_ROWS, True)):

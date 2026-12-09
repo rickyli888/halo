@@ -15,7 +15,7 @@ update this file in the same commit as the manifest, and state no number here th
 
 ## What changed and why
 
-Halo's Liger fused linear cross-entropy now serves Gemma 4's text class and its multimodal wrapper, on by default, and applies the final-logit softcap inside the kernel, so the `[tokens, 262144]` logits plane is never materialized (`halo/model_loading/liger/`). Its logits chunks are sized to 256 MiB rather than Liger's default, which splits every step into about 64 chunks that each re-read the 1.48 GB head, and the head gradient sums over the chunks in fp32. Gemma 4's global attention layers have 512-wide heads, which no FlashAttention kernel takes; they now run a Triton flash forward and a chunked tensor-core backward in memory linear in the row (`halo/kernels/wide_head_attention.py`, dispatched from `halo/models/attention/sdpa_flex_sliding.py`) instead of matmul or mem-efficient SDPA attention.
+Halo's Liger fused linear cross-entropy now serves Gemma 4's text class and its multimodal wrapper, on by default, and applies the final-logit softcap inside the kernel, so the `[tokens, 262144]` logits plane is never materialized (`halo/model_loading/liger/`). Its logits chunks are sized to 256 MiB, 512 rows on Gemma 4, rather than Liger's default, which splits every step into about 64 chunks that each re-read the 1.48 GB head. A Triton kernel for Gemma 4's 512-wide global attention layers (`halo/kernels/wide_head_attention.py`) ships behind `HALO_WIDE_HEAD_FLASH=1` and is off by default, because its backward does not match the matmul path on real Gemma 4 activations.
 
 ## Result
 

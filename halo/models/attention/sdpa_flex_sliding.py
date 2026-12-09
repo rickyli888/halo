@@ -438,7 +438,7 @@ def _flex_serves(
 
 
 def wide_head_flash_enabled() -> bool:
-    return env_flag("HALO_WIDE_HEAD_FLASH", True)
+    return env_flag("HALO_WIDE_HEAD_FLASH", False)
 
 
 def _wide_head_flash_runs(call: AttentionCall) -> bool:
@@ -480,8 +480,8 @@ def flex_sliding_attention(
     is_causal: bool | None = None,
     **kwargs,
 ) -> tuple[torch.Tensor, None]:
-    """Wide-head causal global calls on the wide-head flash kernel, other mem-efficient-only causal global calls within
-    the budget on matmul attention, masked causal calls on FlexAttention, wide-head ones past the budget on
+    """Wide-head causal global calls on the wide-head flash kernel under ``HALO_WIDE_HEAD_FLASH=1``, other
+    mem-efficient-only causal global calls within the budget on matmul attention, masked causal calls on FlexAttention, wide-head ones past the budget on
     mem-efficient attention per document, the rest on ``sdpa``."""
     boolean_mask = attention_mask is None or attention_mask.dtype == torch.bool
     eligible = (

@@ -31,10 +31,10 @@ track: "opt-gemma"
 partner_tracks: []
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: "Gemma 4: softcapped fused LM-head loss and a flash kernel for the 512-wide global attention"
+title: "Gemma 4: the softcapped LM-head loss fused on the text class and the multimodal wrapper"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: "Two changes to how Halo trains Gemma 4. The Liger fused linear cross-entropy now serves Gemma 4's text class and its multimodal wrapper, on by default, with the final-logit softcap applied inside the kernel, so the [tokens, 262144] logits plane is never materialized; its logits chunks are sized to 256 MiB instead of Liger's default of about 64 chunks per step, and the head gradient sums in fp32 (halo/model_loading/liger/). The global attention layers, whose 512-wide heads no FlashAttention kernel takes, run a Triton flash forward and a chunked tensor-core backward in memory linear in the row (halo/kernels/wide_head_attention.py, dispatched from halo/models/attention/sdpa_flex_sliding.py) instead of matmul or mem-efficient SDPA attention."
+description: "The Liger fused linear cross-entropy now serves Gemma 4's text class and its multimodal wrapper, on by default, with the final-logit softcap applied inside the kernel, so the [tokens, 262144] logits plane is never materialized (halo/model_loading/liger/). Its logits chunks are sized to 256 MiB, 512 rows on Gemma 4, instead of Liger's default of about 64 chunks per step at any length, each of which re-reads the 1.48 GB head. A Triton kernel for the 512-wide global attention layers ships behind HALO_WIDE_HEAD_FLASH=1, off by default because its backward does not match the matmul path on real Gemma 4 activations."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
