@@ -32,8 +32,8 @@ VLLM_IMAGE = "public.ecr.aws/whitecircle/halo@sha256:d52223b873a9e58f281591b1fb1
 CHECKOUT = "/ft"
 OUTPUTS = "/outputs"
 EVAL_SCRIPT = "scripts/proactive_workspace/proactive_eval.py"
-FLAVORS = {"eval": "h200", "vllm": "h200", "train": "h200", "tests": "cpu-upgrade"}
-IMAGES = {"eval": HALO_IMAGE, "vllm": VLLM_IMAGE, "train": HALO_IMAGE, "tests": HALO_IMAGE}
+FLAVORS = {"eval": "h200", "vllm": "h200", "anchors": "h200", "train": "h200", "tests": "cpu-upgrade"}
+IMAGES = {"eval": HALO_IMAGE, "vllm": VLLM_IMAGE, "anchors": VLLM_IMAGE, "train": HALO_IMAGE, "tests": HALO_IMAGE}
 SELF_DISTILL_SCRIPT = "scripts/training/distillation/self_distill.py"
 # The job's scratch: /scratch is the large local disk on GPU flavors; elsewhere /tmp.
 PREAMBLE = (
@@ -75,6 +75,11 @@ def build_command(step: str, eval_args: Sequence[str]) -> str:
     if step == "eval":
         return PREAMBLE + (
             f"python {EVAL_SCRIPT} {eval_args} --out $OUT/eval.json --transcripts 2>&1 | tee $OUT/eval.log"
+        )
+    if step == "anchors":
+        return PREAMBLE + (
+            f"VLLM_LOG=$OUT/vllm.log VLLM_CLIENT=scripts/proactive_workspace/anchor_rows.py "
+            f"bash scripts/proactive_workspace/vllm_eval.sh {eval_args} --out $OUT/anchors.jsonl 2>&1 | tee $OUT/anchors.log"
         )
     if step == "vllm":
         return PREAMBLE + (

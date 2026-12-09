@@ -2,6 +2,7 @@
 # Serve a gpt-oss checkpoint in Halo's vLLM image (harmony off, Halo's gpt-oss text tool and reasoning parsers, Halo's
 # harmony template) and play proactive_eval.py against it. Everything after the model goes to proactive_eval.py.
 # A LoRA adapter directory is first merged onto its base, on local disk ($TMPDIR), and the merge is served.
+# VLLM_CLIENT names another client script that takes --backend, --base_url and --model (anchor_rows.py).
 #   bash scripts/proactive_workspace/vllm_eval.sh unsloth/gpt-oss-20b-BF16 \
 #       --items rickyli888/ft-gpt-oss-proactive-eval:eval --seeds 0 --out /tmp/base.json
 set -euo pipefail
@@ -38,5 +39,5 @@ for _ in $(seq 180); do
     sleep 5
 done
 python3 -c "$health" || { tail -50 "$log"; exit 1; }
-python3 "$repo/scripts/proactive_workspace/proactive_eval.py" --backend openai --base_url http://localhost:8000/v1 \
-    --model "$model" "$@"
+python3 "$repo/${VLLM_CLIENT:-scripts/proactive_workspace/proactive_eval.py}" --backend openai \
+    --base_url http://localhost:8000/v1 --model "$model" "$@"
