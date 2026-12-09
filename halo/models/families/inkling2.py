@@ -16,6 +16,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 import transformers.models.inkling2.modeling_inkling2 as inkling2_modeling
 import transformers.models.inkling2_loop.modeling_inkling2_loop as inkling2_loop_modeling
+from transformers.modeling_layers import GradientCheckpointingLayer
 
 from halo.env import env_flag
 from halo.kernels.attention_residual import MAX_STATES, attention_residual, warm_attention_residual_kernels
@@ -24,8 +25,12 @@ from halo.kernels.message_gate import message_gate_input, message_gate_mix, warm
 from halo.kernels.short_convolution import short_convolution, warm_short_convolution_kernels
 from halo.kernels.sigmoid_gate import sigmoid_gate, warm_sigmoid_gate_kernels
 from halo.log import warn_once
-from halo.models.attention.inkling2_relative_flex import INKLING2_RELATIVE_FLEX
-from halo.models.gradient_checkpointing import patch_layer_forward
+from halo.models.attention.inkling2_relative_flex import (
+    INKLING2_RELATIVE_FLEX,
+    inkling2_backward_reserve,
+    uses_inkling2_recompute_cache,
+)
+from halo.models.gradient_checkpointing import active_recompute_scope, fits_device_memory, patch_layer_forward
 from halo.models.introspection.param_roles import FP32_INTERLAYER_RESIDUAL_ATTR
 from halo.models.kernel_warmups import register_kernel_warmup
 from halo.models.segment_markers import positions_restart
@@ -69,6 +74,11 @@ _GATED_OUTPUT_PROJECTION_CLASSES = _family_classes("GatedOutputProjection")
 
 # The input dtypes whose norm upstream computes in fp32 and rounds once, as torch's fused kernel does.
 _FUSED_NORM_DTYPES = (torch.bfloat16, torch.float16, torch.float32)
+
+# Per decoder layer, by tokens per call: the bytes a training call keeps for its backward without its checkpoint.
+_KEPT_BYTES_ATTR = "_inkling2_unchecked_bytes"
+# The multiple of the backward's reserve a call run without its checkpoint leaves free, above every recompute cache's.
+_UNCHECKED_RESERVE_SHARE = 2.0
 
 _warned_residual_fallbacks: set[int] = set()
 
@@ -289,12 +299,61 @@ def _decoder_layer_forward(upstream):
         for convolution in convolutions:
             convolution.document_positions = positions
         try:
-            return upstream(self, *args, **kwargs)
+            hidden_states = args[0] if args else kwargs["hidden_states"]
+            return _learning_kept_bytes(self, hidden_states, lambda: upstream(self, *args, **kwargs))
         finally:
             for convolution in convolutions:
                 convolution.document_positions = None
 
     return forward
+
+
+def _learning_kept_bytes(layer: nn.Module, hidden_states: torch.Tensor, call):
+    """``call()``; in a training call on CUDA, learns per length the bytes ``layer`` keeps for its backward when it runs
+    without its checkpoint: what such a call keeps, or a checkpointed call's first pass plus its recompute."""
+    scope = active_recompute_scope()
+    training = scope.grad_enabled if scope is not None else torch.is_grad_enabled()
+    if not (training and layer.training and hidden_states.is_cuda and uses_inkling2_recompute_cache()):
+        return call()
+    before = torch.cuda.memory_allocated(hidden_states.device)
+    out = call()
+    kept = torch.cuda.memory_allocated(hidden_states.device) - before
+    slot = scope.slot(layer, "kept bytes") if scope is not None else None
+    if slot is not None and not scope.is_recompute:
+        slot["first pass"] = kept
+        return out
+    if slot is not None:
+        kept += slot["first pass"]
+    learned = layer.__dict__.setdefault(_KEPT_BYTES_ATTR, {})
+    tokens = hidden_states.shape[:-1].numel()
+    # A looped layer's later passes also keep their messages' gradient paths, so the largest call sets the estimate.
+    learned[tokens] = max(learned.get(tokens, 0), kept)
+    return out
+
+
+def _decoder_layer_call(self, *args, **kwargs):
+    """A training call runs without its checkpoint where the bytes it keeps, learned at its length, fit the device
+    past twice the backward's reserve, below every recompute cache's priority; otherwise it checkpoints. Its gradients
+    match the checkpointed call's within rounding: a parameter several calls use sums them in another order."""
+    if not (self.gradient_checkpointing and self.training and torch.is_grad_enabled() and _fits_unchecked(self, args)):
+        return GradientCheckpointingLayer.__call__(self, *args, **kwargs)
+    self.gradient_checkpointing = False
+    try:
+        return GradientCheckpointingLayer.__call__(self, *args, **kwargs)
+    finally:
+        self.gradient_checkpointing = True
+
+
+def _fits_unchecked(layer: nn.Module, args: tuple) -> bool:
+    if not args or not args[0].is_cuda or not uses_inkling2_recompute_cache():
+        return False
+    hidden_states = args[0]
+    tokens = hidden_states.shape[:-1].numel()
+    kept = layer.__dict__.get(_KEPT_BYTES_ATTR, {}).get(tokens)
+    if kept is None:
+        return False
+    reserve = _UNCHECKED_RESERVE_SHARE * inkling2_backward_reserve(tokens, hidden_states.shape[-1])
+    return fits_device_memory(hidden_states.device, kept + int(reserve))
 
 
 def crossing_taps(position_ids: torch.Tensor, kernel_size: int) -> tuple[tuple[int, torch.Tensor], ...]:
@@ -498,6 +557,7 @@ def _patch_module(modeling, prefix: str, decoder_layers: tuple[str, ...]) -> Non
     for name in decoder_layers:
         layer = cls(name)
         patch_layer_forward(layer, _decoder_layer_forward(layer.forward))
+        layer.__call__ = _decoder_layer_call
 
 
 def inkling2_residual_layouts(model: nn.Module) -> set[tuple[torch.device, int, int]]:

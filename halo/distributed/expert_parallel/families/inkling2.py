@@ -11,7 +11,7 @@ from halo.distributed.expert_parallel.moe_layer.frozen_banks import EPFrozenBank
 from halo.distributed.expert_parallel.moe_layer.shared_experts_layer import EPGroupLimitedMoELayerBase
 from halo.kernels.fused_glu import GluCombine
 from halo.kernels.grouped_mm import grouped_mm
-from halo.models.attention.inkling2_relative_flex import uses_inkling2_recompute_cache
+from halo.models.attention.inkling2_relative_flex import inkling2_backward_reserve, uses_inkling2_recompute_cache
 from halo.models.gradient_checkpointing import replay_slot
 from halo.models.moe.family_specs import INKLING2, INKLING2_LOOP
 
@@ -28,11 +28,12 @@ class EPInkling2MoELayer(EPFrozenBankMixin, EPGroupLimitedMoELayerBase):
     # The router has no group limiting and always renormalizes; ``routed_scaling_factor`` stays required.
     _OPTIONAL_ROUTING_KNOBS = ("n_group", "num_group", "topk_group", "norm_topk_prob")
 
-    # The share of the device's memory up to which a checkpointed call keeps an expert GEMM's product for the
-    # recompute: the first projection, twice the second's work at the same size, keeps the higher.
-    _REPLAY_CEILINGS = {"gate_up_proj": 0.55, "down_proj": 0.5}
+    # The multiple of the backward's reserve an expert GEMM's product leaves free when kept for the recompute: above the
+    # attention's 1, which saves more per byte, and the first projection, twice the second's work, below the second.
+    _REPLAY_RESERVE_SHARES = {"gate_up_proj": 1.25, "down_proj": 1.5}
 
-    _replays_expert_gemms = False
+    # The backward's reserve at the routed compute's length while its GEMMs may replay, else None.
+    _replay_reserve: int | None = None
 
     def _router_logits(self, flat: torch.Tensor) -> torch.Tensor:
         """In fp32, as the upstream router; the weight is upcast too, since a loader may have cast it to the run
@@ -59,11 +60,12 @@ class EPInkling2MoELayer(EPFrozenBankMixin, EPGroupLimitedMoELayerBase):
     ) -> torch.Tensor:
         """The routed compute, whose expert GEMMs replay in a checkpoint's recompute; the kernel warm-up's, which the
         recompute does not rerun, take no replay slot."""
-        self._replays_expert_gemms = uses_inkling2_recompute_cache()
+        if uses_inkling2_recompute_cache():
+            self._replay_reserve = inkling2_backward_reserve(tokens.shape[0], self.hidden_dim)
         try:
             return super()._compute_experts_grouped(tokens, experts, weights, output_dtype, recv_counts=recv_counts)
         finally:
-            self._replays_expert_gemms = False
+            self._replay_reserve = None
 
     def _expert_base_proj(
         self, x: torch.Tensor, weight_attr: str, offs: torch.Tensor, out_dtype: torch.dtype
@@ -73,14 +75,14 @@ class EPInkling2MoELayer(EPFrozenBankMixin, EPGroupLimitedMoELayerBase):
         weight = getattr(self, weight_attr, None)
         replay = None
         if (
-            self._replays_expert_gemms
+            self._replay_reserve is not None
             and isinstance(weight, nn.Parameter)
             and not weight.requires_grad
             and (self._lowp is None or not self._lowp.enabled)
         ):
             nbytes = x.shape[0] * weight.shape[-1] * x.element_size()
-            ceiling = self._REPLAY_CEILINGS.get(weight_attr, self._REPLAY_CEILINGS["down_proj"])
-            replay = replay_slot(self, weight_attr, nbytes, x.device, ceiling)
+            share = self._REPLAY_RESERVE_SHARES.get(weight_attr, self._REPLAY_RESERVE_SHARES["down_proj"])
+            replay = replay_slot(self, weight_attr, nbytes, x.device, int(share * self._replay_reserve))
         if replay is None:
             return super()._expert_base_proj(x, weight_attr, offs, out_dtype)
         return grouped_mm(x, weight.to(out_dtype), offs=offs, replay=replay)

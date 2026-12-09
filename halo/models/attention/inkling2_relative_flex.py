@@ -46,9 +46,9 @@ _ATTENTION_CLASSES = (
 # SM100's 227 KiB of shared memory per block. fp32 inputs keep the defaults, whose fp32 accumulation these tiles drop.
 _KERNEL_OPTIONS = {"BLOCK_M1": 32, "BLOCK_N1": 64, "BLOCK_M2": 64, "BLOCK_N2": 32}
 
-# The share of the device's memory up to which a checkpointed call keeps its output for the recompute: above the
-# expert GEMMs' ceilings, as an output here costs a tenth of theirs per token and saves more of the recompute's time.
-_ATTENTION_REPLAY_CEILING = 0.6
+# The bytes per token and hidden unit Inkling 2's backward needs free past the results its forward keeps: the recompute's
+# working set, the gradients and the head, 36 GiB over Inkling-2-Mini's 32,768-token step on one B200.
+_BACKWARD_BYTES_PER_TOKEN_UNIT = 512
 
 # FlexAttention's block-sparsity tile.
 _TILE = 128
@@ -96,18 +96,27 @@ def uses_relative_flash(
 
 
 def uses_inkling2_recompute_cache() -> bool:
-    """Whether a checkpointed Inkling 2 layer's first pass keeps its attention output and frozen expert GEMM outputs
-    for the recompute, within a memory ceiling each. Read per call, so a test or an A/B toggles without reinstalling."""
+    """Whether a training Inkling 2 layer call keeps work for its backward where the device has room: it runs without
+    its checkpoint, or its first pass keeps its attention output and frozen expert GEMM outputs for the recompute.
+    Read per call, so a test or an A/B toggles without reinstalling."""
     return env_flag("HALO_INKLING2_RECOMPUTE_CACHE", True)
 
 
+def inkling2_backward_reserve(tokens: int, hidden: int) -> int:
+    """The bytes Inkling 2's backward needs free at a step of ``tokens`` tokens and width ``hidden``; a result kept for
+    it leaves this many bytes, or a multiple for a result of lower priority."""
+    return tokens * hidden * _BACKWARD_BYTES_PER_TOKEN_UNIT
+
+
 def _attention_replay(module: torch.nn.Module, query: torch.Tensor) -> dict | None:
-    """The replay slot of this call's output and fp32 log-sum-exp, or None to run the forward kernel in both passes."""
+    """The replay slot of this call's output and fp32 log-sum-exp, or None to run the forward kernel in both passes.
+    The attention keeps first: per byte it saves the most recompute, so it leaves the plain reserve."""
     if not uses_inkling2_recompute_cache():
         return None
     batch, heads, length, head_dim = query.shape
     nbytes = batch * heads * length * (head_dim * query.element_size() + 4)
-    return replay_slot(module, "relative flash", nbytes, query.device, _ATTENTION_REPLAY_CEILING)
+    reserve = inkling2_backward_reserve(batch * length, module.config.hidden_size)
+    return replay_slot(module, "relative flash", nbytes, query.device, reserve)
 
 
 def _row_bounds(
