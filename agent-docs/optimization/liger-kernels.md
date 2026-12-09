@@ -119,8 +119,8 @@ reach the output as they do unfused.
 
 The kernel computes the head's gradients in the forward, one chunk of rows at a time. Liger's default chunk holds as
 many logits as the hidden states hold elements, which on Gemma 4's 262,144 x 2,816 head is about 64 chunks at any
-length, each re-reading the whole head. The forward instead sizes each logits chunk to at most `FLCE_CHUNK_BYTES`
-(256 MiB, 512 rows on Gemma 4), never below Liger's own chunk: 2 chunks at 1,024 tokens, 32 at 16,384, and Liger's
+length, each re-reading the whole head. The forward instead sizes each logits chunk to at most `logit_chunk_rows` rows
+(`halo/kernels/logprobs.py`, 128M logits: 512 rows and 256 MiB of bf16 logits on Gemma 4), never below Liger's own chunk: 2 chunks at 1,024 tokens, 32 at 16,384, and Liger's
 64 at 32,768. The head's gradient sums over the chunks in bf16, Liger's default. An fp32 sum holds a `vocab x hidden`
 fp32 buffer through the loss, 2.75 GiB on Gemma 4, and Gemma 4 EP2 at 8,192 tokens on 2x H200 runs out of memory
 allocating it; it brings the head gradient only about 2% closer to an fp32 head's at 64 chunks.

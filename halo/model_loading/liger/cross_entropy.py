@@ -24,9 +24,6 @@ from halo.models.upstream.upstream_guard import resolve_cache_name, takes_legacy
 
 # Captured before any patch so the CPU / unsupported-kwarg fallback below cannot recurse.
 _TORCH_CROSS_ENTROPY = F.cross_entropy
-# The fused loss's logits chunk. Liger's default holds as many logits as hidden-state elements, so a 262k-row head runs
-# about 64 chunks at any length, each re-reading the whole head; chunks this large keep its GEMMs near their peak rate.
-FLCE_CHUNK_BYTES = 256 * 2**20
 
 
 @functools.lru_cache(maxsize=1)
@@ -123,13 +120,13 @@ def _resolve_router_logits_flag(model: nn.Module, explicit: bool | None, router_
     return True if requested else None
 
 
-def _resolve_chunk_mem_const(rows: int, weight: torch.Tensor, element_size: int) -> int:
+def _resolve_chunk_mem_const(rows: int, weight: torch.Tensor) -> int:
     """Liger's ``chunk_mem_const`` for ``rows`` hidden states against ``weight``: logits chunks of at most
-    :data:`FLCE_CHUNK_BYTES`, never smaller than Liger's default ones."""
+    :func:`logit_chunk_rows` rows, never smaller than Liger's default ones, which hold as many logits as the hidden
+    states hold elements (about 64 chunks at any length on a 262k-row head, each re-reading the whole head)."""
     vocab, hidden = weight.shape
-    budget_rows = FLCE_CHUNK_BYTES // (vocab * element_size)
     # Liger rounds a chunk's rows up to a power of two.
-    budget_rows = 1 << max(0, budget_rows.bit_length() - 1)
+    budget_rows = 1 << (logit_chunk_rows(vocab).bit_length() - 1)
     return max(1, vocab // (hidden * math.ceil(rows / budget_rows)))
 
 
@@ -138,7 +135,7 @@ def _fused_causal_lm_loss(
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """The fused loss and token accuracy over the kept hidden states: the logit scale folded onto them, the head cut
     to the kept vocabulary, the softcap applied by the kernel to each fp32 logit, over logits chunks of at most
-    :data:`FLCE_CHUNK_BYTES`."""
+    :func:`logit_chunk_rows` rows."""
     if getattr(model.lm_head, "bias", None) is not None:
         raise ValueError(
             f"Liger fused_linear_cross_entropy computes logits from lm_head.weight alone, but "
@@ -161,9 +158,7 @@ def _fused_causal_lm_loss(
         final_logit_softcapping=transform.softcap,
         # The head gradient sums in bf16, Liger's default: an fp32 sum holds a vocab x hidden fp32 buffer through the
         # loss (2.75 GiB on Gemma 4) for a gradient about 2% closer to an fp32 head's.
-        chunk_mem_const=_resolve_chunk_mem_const(
-            fused_hidden_states.numel() // weight.shape[-1], weight, fused_hidden_states.element_size()
-        ),
+        chunk_mem_const=_resolve_chunk_mem_const(fused_hidden_states.numel() // weight.shape[-1], weight),
         # Off the head, as a composite wrapper's `config.hidden_size` is the wrapper's.
         hidden_size=model.lm_head.weight.shape[-1],
         **kwargs,

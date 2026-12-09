@@ -10,14 +10,14 @@ import torch.nn.functional as F
 from liger_kernel.ops import fused_linear_cross_entropy as liger_flce
 from liger_kernel.transformers.functional import liger_fused_linear_cross_entropy
 
-from halo.kernels.logprobs import LABEL_IGNORE_INDEX
+from halo.kernels.logprobs import LABEL_IGNORE_INDEX, logit_chunk_rows
 from halo.model_loading.liger import cross_entropy
 from halo.models.head_transform import HeadTransform
 from tests.common.harness import gpu_test_main, record_check
 from tests.common.rank_log import log
 
 VOCAB, HIDDEN, SOFTCAP = 262144, 2816, 30.0
-# Rows per launch: the budget's 512 rows of 512 KiB each, up to the length where Liger's own chunks reach that size.
+# Chunks of the budget's 512 rows (256 MiB of bf16 logits), up to the length where Liger's own chunks reach that size.
 EXPECTED_CHUNKS = {1024: 2, 4096: 8, 16384: 32, 32768: 64}
 LOSS_ROWS = 4096
 # Logits of about 30, Gemma 4's cap, from unit hidden states and 0.02-scale head rows.
@@ -66,7 +66,6 @@ def _recorded_chunks(loss_fn) -> list[int]:
 def test_chunks_stay_within_the_budget_and_never_below_ligers_default():
     generator = torch.Generator(device="cuda").manual_seed(0)
     model = _head(generator)
-    row_bytes = VOCAB * torch.bfloat16.itemsize
     for rows, expected in EXPECTED_CHUNKS.items():
         hidden, labels = _batch(rows, generator)
         chunks = _recorded_chunks(lambda: _fused_loss(model, hidden, labels))
@@ -79,7 +78,7 @@ def test_chunks_stay_within_the_budget_and_never_below_ligers_default():
         assert sum(chunks) == rows, f"{rows}: the chunks cover {sum(chunks)} rows"
         assert len(chunks) == expected, f"{rows}: {len(chunks)} chunks, want {expected}"
         assert len(default) == 64, f"premise: Liger's default runs {len(default)} chunks at {rows} rows"
-        assert max(chunks) * row_bytes <= max(cross_entropy.FLCE_CHUNK_BYTES, max(default) * row_bytes), (
+        assert max(chunks) <= max(logit_chunk_rows(VOCAB), max(default)), (
             f"{rows}: a {max(chunks)}-row chunk exceeds both the budget and Liger's default chunk"
         )
 
