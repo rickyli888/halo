@@ -1,0 +1,346 @@
+"""Score a gpt-oss model as a proactive workspace assistant: play every eval scenario under each seed (the seed
+re-randomizes the workspace IDs and the sampling), grade each episode programmatically, and write the metrics, the
+per-episode grades and, with ``--paired_with``, a paired comparison against an earlier run of the same items.
+
+    python scripts/proactive_workspace/proactive_eval.py --model unsloth/gpt-oss-20b-BF16 \\
+        --items generate:eval:150:0 --seeds 0,1,2 --backend hf --reasoning_effort medium --out /tmp/base.json
+
+``--items`` is a JSONL file of scenarios, ``generate:<split>:<count>:<seed>``, or ``<hf dataset>:<split>`` whose
+``scenario`` column holds each scenario as JSON. ``--backend openai`` drives an OpenAI-compatible server instead
+(``--base_url``), such as vLLM with the gpt_oss_text tool parser.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import sys
+import time
+import urllib.request
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+# `python scripts/proactive_workspace/proactive_eval.py` puts only this folder on the import path.
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts.proactive_workspace.episode import AssistantTurn, Episode  # noqa: E402
+from scripts.proactive_workspace.grader import aggregate, grade_episode  # noqa: E402
+from scripts.proactive_workspace.harmony import parse_completion  # noqa: E402
+from scripts.proactive_workspace.scenarios import LABELS, build_scenarios  # noqa: E402
+from scripts.proactive_workspace.stats import compare_runs  # noqa: E402
+from scripts.proactive_workspace.workspace import TOOL_NAMES, materialize  # noqa: E402
+
+HARMONY_TEMPLATE = REPO_ROOT / "jinja-templates" / "gpt-oss" / "gpt-oss-harmony.jinja"
+STOP_TOKENS = ("<|return|>", "<|call|>")
+CURRENT_DATE_RE = re.compile(r"Current date: \d{4}-\d{2}-\d{2}")
+
+
+def load_items(spec: str) -> list[dict[str, Any]]:
+    """Scenarios from a JSONL path, ``generate:<split>:<count>:<seed>`` or ``<hf dataset>:<split>``."""
+    if Path(spec).is_file():
+        with Path(spec).open() as handle:
+            return [json.loads(line) for line in handle if line.strip()]
+    if spec.startswith("generate:"):
+        _, split, count, seed = spec.split(":")
+        return build_scenarios(split, int(count), int(seed))
+    repo, _, split = spec.rpartition(":")
+    if not repo:
+        raise SystemExit(f"--items {spec!r} is neither a file, generate:<split>:<count>:<seed> nor <dataset>:<split>")
+    import datasets  # noqa: PLC0415 - only the hub path needs it, and the host tests run without it
+
+    return [json.loads(row["scenario"]) for row in datasets.load_dataset(repo, split=split)]
+
+
+def take_spread(items: Sequence[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    """The first ``limit`` items taken round-robin across labels, so a short run still covers every label."""
+    queues = {label: [item for item in items if item["label"] == label] for label in LABELS}
+    spread: list[dict[str, Any]] = []
+    while len(spread) < min(limit, len(items)):
+        for label in LABELS:
+            if queues[label] and len(spread) < limit:
+                spread.append(queues[label].pop(0))
+    return spread
+
+
+# --- backends
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class SamplingConfig:
+    reasoning_effort: str
+    temperature: float
+    top_p: float
+    max_new_tokens: int
+
+
+class HFBackend:
+    """transformers generate on one GPU, rendering each episode with the harmony template. Episodes are batched by
+    prompt length under ``max_batch_cells`` (batch x length^2), the bound eager attention's score matrix sets."""
+
+    def __init__(
+        self, model: str, *, attn_implementation: str, max_batch_size: int, max_batch_cells: float, device: str
+    ) -> None:
+        import torch  # noqa: PLC0415 - the openai backend and the CPU tests run without torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer  # noqa: PLC0415
+
+        self.torch = torch
+        self.tokenizer = AutoTokenizer.from_pretrained(model)
+        self.model = AutoModelForCausalLM.from_pretrained(
+            model, dtype=torch.bfloat16, device_map=device, attn_implementation=attn_implementation
+        ).eval()
+        self.template = HARMONY_TEMPLATE.read_text()
+        self.stop_ids = [self.tokenizer.convert_tokens_to_ids(token) for token in STOP_TOKENS]
+        self.pad_id = self.tokenizer.pad_token_id if self.tokenizer.pad_token_id is not None else self.stop_ids[0]
+        self.max_batch_size = max_batch_size
+        self.max_batch_cells = max_batch_cells
+        self.device = device
+        self.rendered_once = False
+
+    def render(self, episode: Episode, sampling: SamplingConfig) -> str:
+        rendered = self.tokenizer.apply_chat_template(
+            episode.messages,
+            tools=episode.tools,
+            chat_template=self.template,
+            add_generation_prompt=True,
+            tokenize=False,
+            reasoning_effort=sampling.reasoning_effort,
+        )
+        # The template stamps the host clock; the scenario's date makes a rerun on another day render the same prompt.
+        return CURRENT_DATE_RE.sub(f"Current date: {episode.scenario['today']}", rendered, count=1)
+
+    def step(
+        self, episodes: Sequence[Episode], sampling: SamplingConfig, seed: int
+    ) -> list[tuple[AssistantTurn, int]]:
+        rendered = [self.render(e, sampling) for e in episodes]
+        if not self.rendered_once:
+            print(f"first prompt:\n{rendered[0]}", flush=True)
+            self.rendered_once = True
+        prompts = [self.tokenizer(text, add_special_tokens=False)["input_ids"] for text in rendered]
+        order = sorted(range(len(episodes)), key=lambda index: len(prompts[index]))
+        results: dict[int, tuple[AssistantTurn, int]] = {}
+        start = 0
+        while start < len(order):
+            longest = len(prompts[order[start]])
+            size = 1
+            while (
+                start + size < len(order)
+                and size < self.max_batch_size
+                and (size + 1) * max(longest, len(prompts[order[start + size]])) ** 2 <= self.max_batch_cells
+            ):
+                longest = max(longest, len(prompts[order[start + size]]))
+                size += 1
+            batch = order[start : start + size]
+            for index, turn in zip(
+                batch, self._generate([prompts[i] for i in batch], sampling, seed + start), strict=True
+            ):
+                results[index] = (turn, len(prompts[index]))
+            start += size
+        return [results[index] for index in range(len(episodes))]
+
+    def _generate(self, prompts: Sequence[list[int]], sampling: SamplingConfig, seed: int) -> list[AssistantTurn]:
+        torch = self.torch
+        width = max(len(p) for p in prompts)
+        input_ids = torch.tensor([[self.pad_id] * (width - len(p)) + p for p in prompts], device=self.device)
+        attention_mask = torch.tensor([[0] * (width - len(p)) + [1] * len(p) for p in prompts], device=self.device)
+        torch.manual_seed(seed)
+        with torch.inference_mode():
+            output = self.model.generate(
+                input_ids=input_ids,
+                attention_mask=attention_mask,
+                max_new_tokens=sampling.max_new_tokens,
+                do_sample=sampling.temperature > 0,
+                temperature=sampling.temperature if sampling.temperature > 0 else None,
+                top_p=sampling.top_p,
+                eos_token_id=self.stop_ids,
+                pad_token_id=self.pad_id,
+            )
+        turns = []
+        for row in output[:, width:].tolist():
+            stop = next((i for i, token in enumerate(row) if token in self.stop_ids), None)
+            kept = row if stop is None else row[: stop + 1]
+            text = self.tokenizer.decode(kept, skip_special_tokens=False)
+            turns.append(parse_completion(text, TOOL_NAMES, completion_tokens=len(kept)))
+        return turns
+
+
+class OpenAIBackend:
+    """An OpenAI-compatible chat server that parses gpt-oss tool calls itself (vLLM with gpt_oss_text)."""
+
+    def __init__(self, base_url: str, model: str, *, concurrency: int) -> None:
+        self.url = base_url.rstrip("/") + "/chat/completions"
+        self.model = model
+        self.concurrency = concurrency
+
+    def _request(self, episode: Episode, sampling: SamplingConfig, seed: int) -> tuple[AssistantTurn, int]:
+        body = {
+            "model": self.model,
+            "messages": episode.messages,
+            "tools": episode.tools,
+            "temperature": sampling.temperature,
+            "top_p": sampling.top_p,
+            "max_tokens": sampling.max_new_tokens,
+            "seed": seed,
+            "chat_template_kwargs": {"reasoning_effort": sampling.reasoning_effort},
+        }
+        request = urllib.request.Request(
+            self.url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}
+        )
+        with urllib.request.urlopen(request, timeout=600) as response:
+            reply = json.loads(response.read())
+        message = reply["choices"][0]["message"]
+        usage = reply.get("usage", {})
+        tokens = usage.get("completion_tokens", 0)
+        analysis = message.get("reasoning_content") or message.get("reasoning") or ""
+        calls = message.get("tool_calls") or []
+        if calls:
+            function = calls[0]["function"]
+            turn = parse_completion(
+                f"to=functions.{function['name']} json{function['arguments']}", TOOL_NAMES, completion_tokens=tokens
+            )
+            return AssistantTurn(
+                analysis=analysis, tool_name=turn.tool_name, tool_args=turn.tool_args, final=None,
+                completion_tokens=tokens, malformed=turn.malformed,
+            ), usage.get("prompt_tokens", 0)  # fmt: skip
+        content = message.get("content")
+        return AssistantTurn(
+            analysis=analysis, tool_name=None, tool_args=None, final=content, completion_tokens=tokens
+        ), usage.get("prompt_tokens", 0)
+
+    def step(
+        self, episodes: Sequence[Episode], sampling: SamplingConfig, seed: int
+    ) -> list[tuple[AssistantTurn, int]]:
+        with ThreadPoolExecutor(self.concurrency) as pool:
+            return list(pool.map(lambda e: self._request(e, sampling, seed + e.turns), episodes))
+
+
+# --- the run
+
+
+def play(
+    episodes: Sequence[Episode],
+    step: Callable[[Sequence[Episode], SamplingConfig, int], list[tuple[AssistantTurn, int]]],
+    sampling: SamplingConfig,
+    *,
+    seed: int,
+    on_round: Callable[[int], None] | None = None,
+) -> None:
+    """Advance every episode one turn per round until all are done."""
+    round_index = 0
+    while active := [e for e in episodes if not e.done]:
+        for episode, (turn, prompt_tokens) in zip(
+            active, step(active, sampling, seed * 1_000_003 + round_index * 7919), strict=True
+        ):
+            episode.apply(turn, prompt_tokens=prompt_tokens)
+        round_index += 1
+        if on_round:
+            on_round(round_index)
+
+
+def build_report(
+    grades: Sequence[dict[str, Any]], seeds: Sequence[int], *, config: dict[str, Any], seconds: float
+) -> dict[str, Any]:
+    episodes = len(grades)
+    tokens = sum(g["completion_tokens"] for g in grades)
+    return {
+        "config": config,
+        "metrics": aggregate(grades),
+        "metrics_by_seed": {str(seed): aggregate([g for g in grades if g["seed"] == seed]) for seed in seeds},
+        "throughput": {
+            "seconds": round(seconds, 1),
+            "episodes": episodes,
+            "seconds_per_episode": round(seconds / episodes, 2) if episodes else None,
+            "completion_tokens": tokens,
+            "prompt_tokens": sum(g["prompt_tokens"] for g in grades),
+            "completion_tokens_per_second": round(tokens / seconds, 1) if seconds else None,
+        },
+        "grades": list(grades),
+    }
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--items", required=True)
+    parser.add_argument("--seeds", default="0,1,2")
+    parser.add_argument("--limit", type=int, help="play only this many items, spread across labels")
+    parser.add_argument("--backend", choices=("hf", "openai"), default="hf")
+    parser.add_argument("--reasoning_effort", choices=("low", "medium", "high"), default="medium")
+    parser.add_argument("--temperature", type=float, default=1.0)
+    parser.add_argument("--top_p", type=float, default=1.0)
+    parser.add_argument("--max_new_tokens", type=int, default=2048, help="per assistant turn")
+    parser.add_argument("--max_turns", type=int, default=12)
+    parser.add_argument(
+        "--attn_implementation", default="eager", help="must carry gpt-oss sinks: eager or flex_attention"
+    )
+    parser.add_argument("--max_batch_size", type=int, default=48)
+    parser.add_argument("--max_batch_cells", type=float, default=1.2e8)
+    parser.add_argument("--device", default="cuda")
+    parser.add_argument("--base_url", default="http://localhost:8000/v1")
+    parser.add_argument("--concurrency", type=int, default=32)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--paired_with", type=Path, help="an earlier --out of the same items and seeds")
+    parser.add_argument("--transcripts", action="store_true", help="also write each episode's messages")
+    args = parser.parse_args(argv)
+
+    seeds = [int(seed) for seed in args.seeds.split(",")]
+    items = load_items(args.items)
+    if args.limit:
+        items = take_spread(items, args.limit)
+    sampling = SamplingConfig(
+        reasoning_effort=args.reasoning_effort,
+        temperature=args.temperature,
+        top_p=args.top_p,
+        max_new_tokens=args.max_new_tokens,
+    )
+    if args.backend == "hf":
+        backend: HFBackend | OpenAIBackend = HFBackend(
+            args.model,
+            attn_implementation=args.attn_implementation,
+            max_batch_size=args.max_batch_size,
+            max_batch_cells=args.max_batch_cells,
+            device=args.device,
+        )
+    else:
+        backend = OpenAIBackend(args.base_url, args.model, concurrency=args.concurrency)
+    episodes = [
+        Episode(materialize(item, seed), seed=seed, max_turns=args.max_turns) for seed in seeds for item in items
+    ]
+    config = {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()}
+    config["items_count"] = len(items)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    started = time.perf_counter()
+
+    def on_round(round_index: int) -> None:
+        finished = [e for e in episodes if e.done]
+        elapsed = time.perf_counter() - started
+        print(f"round {round_index}: {len(finished)}/{len(episodes)} episodes done, {elapsed:.0f}s", flush=True)
+        partial = build_report([grade_episode(e) for e in finished], seeds, config=config, seconds=elapsed)
+        args.out.write_text(json.dumps({**partial, "partial": True}, indent=1))
+
+    play(episodes, backend.step, sampling, seed=seeds[0], on_round=on_round)
+    report = build_report(
+        [grade_episode(e) for e in episodes], seeds, config=config, seconds=time.perf_counter() - started
+    )
+    if args.paired_with:
+        report["comparison"] = compare_runs(json.loads(args.paired_with.read_text())["grades"], report["grades"])
+    args.out.write_text(json.dumps(report, indent=1))
+    if args.transcripts:
+        with args.out.with_suffix(".transcripts.jsonl").open("w") as handle:
+            for episode in episodes:
+                handle.write(
+                    json.dumps({"id": episode.scenario["id"], "seed": episode.seed, "messages": episode.messages})
+                    + "\n"
+                )
+    metrics = report["metrics"]
+    print(json.dumps({k: metrics[k] for k in ("items", "success", "success_by_label", "speak_silence")}, indent=1))
+    print(json.dumps(report["throughput"]))
+
+
+if __name__ == "__main__":
+    main()
