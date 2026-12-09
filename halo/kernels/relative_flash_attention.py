@@ -23,6 +23,9 @@ SUPPORTED_DTYPES = (torch.bfloat16, torch.float16)
 SUPPORTED_HEAD_DIMS = (32, 64, 128)
 # The head widths FA4's SM100 kernels take that the relative flash kernel takes too.
 FAR_FIELD_HEAD_DIMS = (64, 128)
+# Rows of at most this many relative extents keep the kernel alone: at Mini's shape on one B200 the split takes 1.23 ms
+# against 1.12 at 2,048 tokens (extent 1,024) and 2.16 against 2.43 at 4,096.
+FAR_FIELD_MIN_EXTENTS = 2
 _LOG2E = tl.constexpr(math.log2(math.e))
 _NO_SCORE = tl.constexpr(-1.0e30)
 # Lengths change per micro-batch, and with them the batch strides; specialized, a length's divisibility class would
@@ -628,10 +631,10 @@ def _flash_attention_4() -> ModuleType | None:
 
 
 def supports_far_field(query: torch.Tensor, position_bias: torch.Tensor) -> bool:
-    """Whether a call the relative flash kernel takes has keys past the relative extent and a head width FA4 takes,
-    and FA4 imports."""
+    """Whether a call the relative flash kernel takes is longer than ``FAR_FIELD_MIN_EXTENTS`` relative extents, at a
+    head width FA4 takes, and FA4 imports."""
     return (
-        query.shape[2] > position_bias.shape[-1]
+        query.shape[2] > FAR_FIELD_MIN_EXTENTS * position_bias.shape[-1]
         and query.shape[-1] in FAR_FIELD_HEAD_DIMS
         and _flash_attention_4() is not None
     )
