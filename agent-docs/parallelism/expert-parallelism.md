@@ -382,7 +382,8 @@ checkpoint invocation creates and both its passes enter, so concurrent frames st
 `no_grad` reference or teacher pass cannot reach a scope it did not create. The recompute releases the cache as it exits: the reentrant checkpoint
 keeps every scope until the loss is dropped, so a layer's receive buffers would otherwise stay alive through
 every later layer's backward. The recompute signal is the scope's pass counter, not grad
-mode, so replay works in both checkpoint modes.
+mode, so replay works in both checkpoint modes. `replay_slot` hands out the same slots for a result kept only
+to save the recompute's work, where the device keeps a reserve the caller names free ([Inkling 2's recompute cache](../models/inkling2.md#architecture)).
 
 EP still requires `use_reentrant=True`, and the trainer forces it outside pipeline parallelism, whose
 stages run non-reentrant ([PP + EP](pipeline-parallelism.md#pp--ep-moe)). Non-reentrant triggers its
