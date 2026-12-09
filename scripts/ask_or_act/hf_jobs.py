@@ -34,6 +34,7 @@ DEFAULT_BUCKET = "rickyli888/halo-ft-gemma"
 TIMEOUTS = {"eval": "45m", "sample": "90m", "train": "75m", "whitecircle": "3h"}
 FLAVORS = {"eval": "h200", "sample": "h200", "train": "h200x2", "whitecircle": "cpu-upgrade"}
 SECRETS = {"whitecircle": ("HF_TOKEN", "WHITECIRCLE_API_KEY")}
+IMAGES = {"eval": HALO_IMAGE, "sample": VLLM_IMAGE, "train": HALO_IMAGE, "whitecircle": HALO_IMAGE}
 GRPO_RECIPE = "examples/grpo/offline/gemma4/offline-grpo-gemma4-26b-a4b-ask-or-act-lora-ep2.yaml"
 PLACEHOLDER_DATASET = "scripts/ask_or_act/sample/grpo.jsonl"
 
@@ -102,7 +103,7 @@ def build_job(
         f"{checkout}:{CHECKOUT}:ro",
         "-v",
         f"hf://buckets/{bucket}:{OUTPUTS}",
-        HALO_IMAGE if step == "eval" else VLLM_IMAGE,
+        IMAGES[step],
         "--",
         "bash",
         "-c",

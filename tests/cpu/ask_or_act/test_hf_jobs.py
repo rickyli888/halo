@@ -47,8 +47,13 @@ def test_the_train_job_points_the_recipe_at_its_data_and_keeps_the_run_even_when
     assert command.endswith("cp -r /tmp/grpo-smoke /outputs/grpo/smoke-run; exit $code")
 
 
-def test_every_step_has_a_timeout_and_a_flavor():
-    assert set(hf_jobs.TIMEOUTS) == set(hf_jobs.FLAVORS)
+def test_every_step_has_a_timeout_a_flavor_and_an_image():
+    assert set(hf_jobs.TIMEOUTS) == set(hf_jobs.FLAVORS) == set(hf_jobs.IMAGES)
+
+
+@pytest.mark.parametrize("step", ["eval", "train", "whitecircle"])
+def test_steps_that_run_halo_use_the_halo_image(step):
+    assert hf_jobs.HALO_IMAGE in _job(step)
 
 
 def test_the_recipe_still_names_the_placeholder_the_train_job_replaces():
