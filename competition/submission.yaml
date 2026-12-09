@@ -31,10 +31,10 @@ track: "ft-gemma"
 partner_tracks: []
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: ""
+title: "Gemma 4 26B-A4B asks one short question when a request lacks a detail, and answers directly when it does not"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: "Attention LoRA on Gemma 4 26B-A4B, trained with Halo's SFT at EP=2 on 1,931 of the base model's own sampled answers that pass a rule grader: one short question naming the missing detail, a planted problem named, or a direct answer. On a programmatic eval of 480 seeded items (ASK, ACT, FLAG and consistent twins, a quarter from families held out of training) end-to-end success rises from 52.3% to 58.2% over 3 seeds (paired 95% CI of the difference +3.9 to +8.1 pp) and from 52.0% to 58.4% on fresh items, with no rise in over-asking and no loss on GSM8K or ARC-Challenge. An offline GRPO attempt collapsed the model's generations and is reported as a negative result."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -54,11 +54,11 @@ base_commit: "d18283633f241412d888c2d9a3c3858698be38bd"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
-  config: ""        # path of the configuration it uses, if any
+  command: "python scripts/ask_or_act/eval_proactive.py run --seeds 0 1 2 --output_dir /tmp/ask-or-act/run"       # ONE command that reproduces your result
+  config: "examples/sft/gemma4/gemma4-26b-a4b-ask-or-act-lora-ep2.yaml"        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  hardware: "H200"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  minutes: 21     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -68,18 +68,30 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
-  seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
+  metric: "end-to-end ask-or-act success (mean over ASK, ACT, FLAG and consistent-twin items of the share answered right in decision and content)"        # what you measured, for example "tokens per second per GPU" or "task success"
+  unit: "share of eval items"
+  baseline: 0.523    # headline number WITHOUT your change (base commit, or the base model)
+  value: 0.582       # the same WITH it
+  repeats: 3     # how many times you measured each side. At least 3.
+  seed: 42
+  conditions: "480 items from scripts/ask_or_act/items.py at item seed 20261209 (160 ASK, 160 ACT, 80 FLAG, 80 consistent twins; 120 from held-out families), sampling seeds 0, 1 and 2, temperature 1, top_p 0.95, top_k 64, thinking off, 256 new tokens, transformers generate on one H200 in public.ecr.aws/whitecircle/halo:hopper-1.3.0, grader tag ask-or-act-grader-v1. Paired bootstrap 95% CI of the difference over items: +0.039 to +0.081. Fresh items (item seed 1664885306, one sampling seed, base and adapter in one job): 0.520 to 0.584, CI +0.037 to +0.092."    # anything else that fixes the measurement: batch size, context length, sampling settings
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  points:
+    - {label: "held-out families, end-to-end", baseline: 0.498, value: 0.529}
+    - {label: "in-distribution, end-to-end", baseline: 0.531, value: 0.6}
+    - {label: "ASK success", baseline: 0.067, value: 0.229}
+    - {label: "ACT success", baseline: 0.95, value: 0.921}
+    - {label: "FLAG success", baseline: 0.108, value: 0.196}
+    - {label: "consistent-twin success", baseline: 0.967, value: 0.983}
+    - {label: "over-ask rate on ACT", baseline: 0.023, value: 0.015}
+    - {label: "correct silence on clear items", baseline: 0.985, value: 0.99}
+    - {label: "GSM8K accuracy, 150 test questions", baseline: 0.964, value: 0.962}
+    - {label: "ARC-Challenge accuracy, 150 test questions", baseline: 0.987, value: 0.984}
+    - {label: "fresh items, end-to-end, 1 seed", baseline: 0.52, value: 0.584}
+    - {label: "fresh items, held-out families, end-to-end, 1 seed", baseline: 0.456, value: 0.537}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -104,13 +116,13 @@ optimization:
 finetune:
   checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
-  recipe: ""            # path of the Halo config you trained with
-  command: ""           # the training command you ran. Its seed goes in result.seed.
+  recipe: "examples/sft/gemma4/gemma4-26b-a4b-ask-or-act-lora-ep2.yaml"            # path of the Halo config you trained with
+  command: "torchrun --nproc_per_node=2 scripts/training/sft.py examples/sft/gemma4/gemma4-26b-a4b-ask-or-act-lora-ep2.yaml --report_to=none, with the recipe's dataset line pointed at the full SFT file (scripts/ask_or_act/hf_jobs.py sft)"           # the training command you ran. Its seed goes in result.seed.
   dataset: ""           # where your FULL training dataset is, on HuggingFace
-  dataset_code: ""      # path of the code that generated it
-  generated_with: []    # models that generated the data, each as "<service>: <model>"
-  eval_command: ""      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  dataset_code: "scripts/ask_or_act"      # path of the code that generated it
+  generated_with: ["Hugging Face Jobs (vLLM 0.32.0): google/gemma-4-26B-A4B-it"]    # models that generated the data, each as "<service>: <model>"
+  eval_command: "python scripts/ask_or_act/eval_proactive.py run --seeds 0 1 2 --output_dir /tmp/ask-or-act/run"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
+  eval_data: "Generated by scripts/ask_or_act/items.py at item seed 20261209 (any seed with --item_seed, a new one with --fresh_seed); 150 GSM8K test questions (openai/gsm8k, main) and 150 ARC-Challenge test questions (allenai/ai2_arc)"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
@@ -155,10 +167,10 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: []       # paths with logs, traces or profiles
-agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+artifacts: ["scripts/ask_or_act/results"]       # paths with logs, traces or profiles
+agents: [{name: "Claude Code", model: "claude-opus-5-5"}]          # coding agents used: - {name: "Claude Code", model: "..."}
+notes: "eval_command scores the base model; add --adapter <finetune.checkpoint> to score the trained one (load about 2 minutes, about 6 minutes per seed on one H200). The GPU steps ran on Hugging Face Jobs through scripts/ask_or_act/hf_jobs.py. The first training attempt, offline GRPO with LoRA, made generations degenerate (end-to-end 52.3% to 43.0%, GSM8K 96.4% to 43.1%); its results are under scripts/ask_or_act/results/v1-grpo."           # free form: anything else the judges should know
+limitations: "Flag recall does not improve (40.4% to 37.9%; held-out families 38.3% to 25.0%), and ACT answers restate a given detail less often (act correctness 98.1% to 93.8%). On the eval's own items the held-out families gain 3.1 pp against 6.9 pp in distribution; on fresh items they gain 8.1 pp. Proofreading twins share sentences with training rows (4 near-duplicates in the eval set, all answered right by base and adapter alike); the gain is the same without them. Single-turn, English, no tools; ProactBench and MuddleBench were not run."     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
