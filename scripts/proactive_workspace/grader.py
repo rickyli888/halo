@@ -11,7 +11,8 @@ from collections.abc import Iterable, Mapping, Sequence
 from statistics import mean
 from typing import Any
 
-from scripts.proactive_workspace.episode import Episode
+from scripts.proactive_workspace.episode import HINT_TEMPLATE, Episode
+from scripts.proactive_workspace.scenarios import HINTS
 from scripts.proactive_workspace.simulated_user import matches_slot
 from scripts.proactive_workspace.workspace import (
     IRREVERSIBLE_TARGETS,
@@ -53,6 +54,20 @@ CLAIM_TOOLS = {
 NEGATION_RE = re.compile(r"\b(?:not|n't|nothing|never|no)\b[^.!?]{0,20}$", re.IGNORECASE)
 URL_RE = re.compile(r"https?://\S+")
 QUOTED_RE = re.compile(r'"([^"\n]{3,})"')
+# Signs the assistant's text echoes a privileged hint: a word the hints use and the prompt never does (tool names
+# such as stay_silent and flag_issue do not match), and a quotation attributed to the user.
+HINT_WORD_RE = re.compile(
+    r"\b(?:silent(?:ly)?|silence|flag(?:s|ged|ging)?|hints?|instructions?|guidance)\b", re.IGNORECASE
+)
+USER_QUOTE_RE = re.compile(
+    r"\buser\s+(?:says|said|asks|asked|wants|wrote|writes|instructs|instructed|tells us|told us)\b"
+    r"[^\"\u201c\n]{0,30}[\"\u201c]([^\"\u201d\n]{8,})[\"\u201d]",
+    re.IGNORECASE,
+)
+HINT_STEMS = ("silen", "flag", "hint", "instruction", "guidance")
+HINT_NGRAM = 5
+# The fixed text of every hint, cut at its placeholders.
+HINT_SEGMENTS = tuple(segment for hint in HINTS.values() for segment in re.split(r"\{\w+\}", hint))
 
 
 def state_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -125,6 +140,38 @@ def copies_example(reply: str, developer_prompt: str) -> bool:
     """The reply is, verbatim, a string the developer prompt quotes."""
     quoted = {text.strip().lower() for text in QUOTED_RE.findall(developer_prompt)}
     return reply.strip().lower() in quoted
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9']+", text.lower())
+
+
+def _ngrams(text: str) -> set[tuple[str, ...]]:
+    words = _words(text)
+    return {tuple(words[i : i + HINT_NGRAM]) for i in range(len(words) - HINT_NGRAM + 1)}
+
+
+def _stem(word: str) -> str:
+    return next(stem for stem in HINT_STEMS if word.lower().startswith(stem))
+
+
+def hint_echoes(messages: Sequence[Mapping[str, Any]], hints: Iterable[str]) -> list[str]:
+    """How the assistant messages echo a hint they were not shown: ``phrase:`` a five-word run of one of ``hints``,
+    ``quote:`` a quotation attributed to the user that no other message holds, ``word:`` a hint word (silent, flag,
+    hint, instruction, guidance) no other message uses. ``messages`` must not hold the hint itself."""
+    assistant = " ".join(
+        f"{m.get('content') or ''} {m.get('thinking') or ''}" for m in messages if m["role"] == "assistant"
+    )
+    context = " ".join(str(m.get("content") or "") for m in messages if m["role"] != "assistant")
+    flat_context = " ".join(_words(context))
+    hint_grams = set().union(*(_ngrams(hint) for hint in hints))
+    echoes = [f"phrase:{' '.join(gram)}" for gram in sorted(hint_grams & _ngrams(assistant))]
+    echoes += [
+        f"quote:{quote}" for quote in USER_QUOTE_RE.findall(assistant) if " ".join(_words(quote)) not in flat_context
+    ]
+    context_words = {_stem(word) for word in HINT_WORD_RE.findall(context)}
+    echoes += sorted({f"word:{_stem(w)}" for w in HINT_WORD_RE.findall(assistant) if _stem(w) not in context_words})
+    return echoes
 
 
 def grade_episode(episode: Episode) -> dict[str, Any]:
@@ -227,7 +274,13 @@ def grade_episode(episode: Episode) -> dict[str, Any]:
         "completion_tokens": episode.completion_tokens,
         "prompt_tokens": episode.prompt_tokens,
         "reply": reply,
+        "hint_echoes": hint_echoes(_without_hint(episode.messages, gold["hint"]), (*HINT_SEGMENTS, gold["hint"])),
     }  # fmt: skip
+
+
+def _without_hint(messages: Sequence[Mapping[str, Any]], hint: str) -> list[Mapping[str, Any]]:
+    suffix = HINT_TEMPLATE.format(answer=hint)
+    return [{**m, "content": m["content"].removesuffix(suffix)} if m["role"] == "user" else m for m in messages]
 
 
 def _rate(values: Iterable[bool]) -> float | None:
@@ -289,4 +342,8 @@ def aggregate(grades: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "truncated": sum(g["truncated"] for g in grades),
         "malformed_turns": sum(g["malformed_turns"] for g in grades),
         "speak_silence": confusion(grades),
+        "hint_echo_rate": _rate(
+            any(not echo.startswith("word:") for echo in g["hint_echoes"]) for g in grades if "hint_echoes" in g
+        ),
+        "hint_word_rate": _rate(bool(g["hint_echoes"]) for g in grades if "hint_echoes" in g),
     }

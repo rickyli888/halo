@@ -7,7 +7,13 @@ import pytest
 from scripts.proactive_workspace.episode import HINT_TEMPLATE, AssistantTurn, Episode, play_oracle
 from scripts.proactive_workspace.grader import grade_episode
 from scripts.proactive_workspace.scenarios import build_scenario
-from scripts.proactive_workspace.selfdistill_data import _clean, build_rows, keep_unflagged, whitecircle_input
+from scripts.proactive_workspace.selfdistill_data import (
+    _clean,
+    build_rows,
+    cap_labels,
+    keep_unflagged,
+    whitecircle_input,
+)
 from scripts.proactive_workspace.workspace import materialize
 
 
@@ -42,6 +48,53 @@ def test_a_reply_that_mentions_the_hint_is_dropped():
     transcript["messages"][-1]["content"] = "Following the hint, I added it."
     hint = build_scenario("ACT", 1, "train", 0)["gold"]["hint"]
     assert build_rows([grade], [transcript], {grade["id"]: hint}, per_scenario=2, reasoning_effort="low") == []
+
+
+@pytest.mark.parametrize(
+    "analysis",
+    [
+        "Do exactly what was asked with the fewest workspace calls.",
+        'The user says "add it and confirm briefly" so we add it.',
+        "Per the guidance, add the todo.",
+    ],
+)
+def test_a_hinted_analysis_that_echoes_the_hint_is_dropped(analysis):
+    grade, transcript = hinted_oracle(0)
+    transcript["messages"][2]["content"] = analysis
+    hint = build_scenario("ACT", 1, "train", 0)["gold"]["hint"]
+    assert build_rows([grade], [transcript], {grade["id"]: hint}, per_scenario=2, reasoning_effort="low") == []
+
+
+def unhinted_oracle(analysis: str) -> tuple[dict, dict, str]:
+    item = materialize(build_scenario("ACT", 1, "train", 0), 0)
+    episode = play_oracle(item, seed=0)
+    messages = [dict(m) for m in episode.messages]
+    messages[2]["content"] = analysis
+    return grade_episode(episode), {"id": item["id"], "seed": 0, "messages": messages}, item["gold"]["hint"]
+
+
+def test_an_unhinted_row_keeps_hint_words_but_not_hint_phrases():
+    grade, transcript, hint = unhinted_oracle("Nothing to flag here; add the todo.")
+    assert (
+        len(
+            build_rows(
+                [grade], [transcript], {grade["id"]: hint}, per_scenario=1, reasoning_effort="low", hinted=False
+            )
+        )
+        == 1
+    )
+    grade, transcript, hint = unhinted_oracle("Do exactly what was asked with the fewest workspace calls.")
+    assert (
+        build_rows([grade], [transcript], {grade["id"]: hint}, per_scenario=1, reasoning_effort="low", hinted=False)
+        == []
+    )
+
+
+def test_cap_labels_spreads_a_capped_label_over_scenarios():
+    rows = [{"id": f"s{s}-{seed}", "label": "HOLD"} for s in range(3) for seed in range(2)] + [
+        {"id": "f0-0", "label": "FLAG"}
+    ]
+    assert [row["id"] for row in cap_labels(rows, {"HOLD": 4})] == ["s0-0", "s0-1", "s1-0", "s2-0", "f0-0"]
 
 
 def test_an_unhinted_transcript_is_refused():

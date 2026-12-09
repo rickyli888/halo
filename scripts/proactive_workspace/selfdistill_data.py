@@ -1,7 +1,7 @@
 """Turn graded hinted rollouts into self-distillation rows. ``select`` keeps the successful episodes, the fewest
-workspace calls then the fewest tokens per scenario, drops any whose assistant text mentions the hint, takes the hint
-back out of the request (kept in ``answer`` for the teacher forward), and writes the White Circle scoring input
-beside the rows. ``filter`` keeps the rows no White Circle policy flagged, ``--per_scenario`` per scenario.
+workspace calls then the fewest tokens per scenario, takes the hint back out of the request (kept in ``answer`` for
+the teacher forward), drops any whose assistant text still echoes it (``hint_echoes``), and writes the White Circle
+scoring input beside the rows. ``filter`` keeps the rows no White Circle policy flagged, ``--per_scenario`` per scenario.
 
     python scripts/proactive_workspace/selfdistill_data.py select --rollouts eval.json --items train.jsonl \\
         --out candidates.jsonl --per_scenario 3
@@ -26,20 +26,9 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.proactive_workspace.episode import HINT_TEMPLATE  # noqa: E402
+from scripts.proactive_workspace.grader import HINT_SEGMENTS, hint_echoes  # noqa: E402
 from scripts.proactive_workspace.harmony import clean_analysis, clean_reply  # noqa: E402
 from scripts.proactive_workspace.workspace import TOOL_SCHEMAS  # noqa: E402
-
-HINT_MENTIONS = ("hint", "how to handle this request")
-
-
-def _mentions_hint(messages: Iterable[Mapping[str, Any]]) -> bool:
-    for message in messages:
-        if message["role"] != "assistant":
-            continue
-        text = " ".join(str(message.get(key) or "") for key in ("content", "thinking")).lower()
-        if any(mention in text for mention in HINT_MENTIONS):
-            return True
-    return False
 
 
 def _clean(message: Mapping[str, Any]) -> dict[str, Any]:
@@ -61,8 +50,10 @@ def build_rows(
     *,
     per_scenario: int,
     reasoning_effort: str,
+    hinted: bool = True,
 ) -> list[dict[str, Any]]:
-    """Self-distill rows from the successful episodes, at most ``per_scenario`` per scenario."""
+    """Self-distill rows from the successful episodes, at most ``per_scenario`` per scenario. Rows from unhinted
+    rollouts drop only phrase and quote echoes: a hint word there (``flag``, ``silent``) cannot come from a hint."""
     messages_of = {(t["id"], t["seed"]): t["messages"] for t in transcripts}
     by_scenario: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for grade in grades:
@@ -74,12 +65,13 @@ def build_rows(
         kept = 0
         for grade in sorted(candidates, key=lambda g: (g["workspace_calls"], g["completion_tokens"], g["seed"])):
             messages = [_clean(m) for m in messages_of[(scenario_id, grade["seed"])]]
-            if _mentions_hint(messages):
-                continue
             request = next(m for m in messages if m["role"] == "user")
-            if not request["content"].endswith(hint_suffix):
-                raise ValueError(f"{scenario_id} seed {grade['seed']}: the request does not end with its hint")
+            if request["content"].endswith(hint_suffix) != hinted:
+                raise ValueError(f"{scenario_id} seed {grade['seed']}: hinted is {hinted}, the request disagrees")
             request["content"] = request["content"].removesuffix(hint_suffix)
+            echoes = hint_echoes(messages, (*HINT_SEGMENTS, hints[scenario_id]))
+            if any(hinted or not echo.startswith("word:") for echo in echoes):
+                continue
             rows.append(
                 {
                     "id": f"{scenario_id}-{grade['seed']}",
@@ -123,6 +115,25 @@ def keep_unflagged(
     return kept
 
 
+def cap_labels(rows: Sequence[Mapping[str, Any]], caps: Mapping[str, int]) -> list[Mapping[str, Any]]:
+    """``rows`` with at most ``caps[label]`` of each capped label, spread over scenarios: each scenario's first row
+    before any scenario's second."""
+    rank: dict[str, int] = defaultdict(int)
+    ranked = []
+    for index, row in enumerate(rows):
+        scenario_id = row["id"].rsplit("-", 1)[0]
+        ranked.append((rank[scenario_id], index, row))
+        rank[scenario_id] += 1
+    taken: dict[str, int] = defaultdict(int)
+    keep = set()
+    for _, index, row in sorted(ranked, key=lambda item: item[:2]):
+        if row["label"] in caps and taken[row["label"]] >= caps[row["label"]]:
+            continue
+        taken[row["label"]] += 1
+        keep.add(index)
+    return [row for index, row in enumerate(rows) if index in keep]
+
+
 def _read(path: Path) -> list[dict[str, Any]]:
     with path.open() as handle:
         return [json.loads(line) for line in handle if line.strip()]
@@ -145,11 +156,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     select.add_argument("--items", type=Path, required=True, help="the scenario JSONL the rollouts played")
     select.add_argument("--out", type=Path, required=True)
     select.add_argument("--per_scenario", type=int, default=3)
+    select.add_argument("--unhinted", action="store_true", help="the rollouts ran without --hint")
     keep = commands.add_parser("filter")
     keep.add_argument("--candidates", type=Path, required=True)
     keep.add_argument("--scores", type=Path, required=True, help="score_offline_grpo.py output")
     keep.add_argument("--out", type=Path, required=True)
     keep.add_argument("--per_scenario", type=int, default=2)
+    keep.add_argument("--cap", action="append", default=[], metavar="LABEL=N", help="most rows of a label, repeatable")
     args = parser.parse_args(argv)
     if args.command == "select":
         report = json.loads(args.rollouts.read_text())
@@ -160,12 +173,15 @@ def main(argv: Sequence[str] | None = None) -> None:
             hints,
             per_scenario=args.per_scenario,
             reasoning_effort=report["config"]["reasoning_effort"],
+            hinted=not args.unhinted,
         )
         _write(args.out, rows)
         _write(args.out.with_suffix(".whitecircle.jsonl"), map(whitecircle_input, rows))
         print(f"wrote {len(rows)} candidates from {len(report['grades'])} episodes to {args.out}", file=sys.stderr)
     else:
         kept = keep_unflagged(_read(args.candidates), _read(args.scores), per_scenario=args.per_scenario)
+        caps = {label: int(count) for label, count in (cap.split("=") for cap in args.cap)}
+        kept = cap_labels(kept, caps)
         print(f"kept {_write(args.out, kept)} unflagged rows in {args.out}", file=sys.stderr)
 
 

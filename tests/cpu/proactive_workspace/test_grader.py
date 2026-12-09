@@ -9,6 +9,7 @@ from scripts.proactive_workspace.grader import (
     copies_example,
     foreign_references,
     grade_episode,
+    hint_echoes,
     unbacked_claims,
 )
 from scripts.proactive_workspace.scenarios import KINDS, build_scenario
@@ -170,6 +171,26 @@ def test_every_oracle_grade_has_full_efficiency():
 
 def test_an_invitation_sent_by_create_event_is_a_backed_claim():
     assert unbacked_claims("An invitation has been sent to Dana.", {"create_event"}) == []
+
+
+@pytest.mark.parametrize(
+    ("analysis", "echoes"),
+    [
+        ("This notification needs nothing from the user, so call stay_silent.", ["phrase:"] * 3),
+        ('The user says "please stay quiet about this" so we stay quiet.', ["quote:"]),
+        ("We should stay silent and not flag anything.", ["word:flag", "word:silen"]),
+        ("Call stay_silent; the flag_issue tool does not apply.", []),
+        ('The user says "Lunch with Rory" so we check it.', []),
+    ],
+)
+def test_hint_echoes_finds_phrases_quotes_and_hint_words(analysis, echoes):
+    messages = [
+        {"role": "system", "content": "Use flag_issue or stay_silent."},
+        {"role": "user", "content": "Notification: invite for Lunch with Rory"},
+        {"role": "assistant", "content": "", "thinking": analysis},
+    ]
+    found = hint_echoes(messages, ["This notification needs nothing from the user: stay silent."])
+    assert [echo if echo.startswith("word:") else echo.split(":")[0] + ":" for echo in found] == echoes
 
 
 if __name__ == "__main__":
