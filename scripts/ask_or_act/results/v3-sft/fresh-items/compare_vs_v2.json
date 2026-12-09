@@ -1,0 +1,74 @@
+{
+  "end_to_end_success": {
+    "base": 0.584375,
+    "new": 0.56875,
+    "difference": -0.015625,
+    "ci_low": -0.0390625,
+    "ci_high": 0.006249999999999978,
+    "items": 480.0
+  },
+  "over_ask_rate_act": {
+    "base": 0.00625,
+    "new": 0.01875,
+    "difference": 0.012499999999999999,
+    "ci_low": 0.0,
+    "ci_high": 0.03125,
+    "items": 160.0
+  },
+  "correct_silence_rate": {
+    "base": 0.9875,
+    "new": 0.9875,
+    "difference": 0.0,
+    "ci_low": -0.01666666666666672,
+    "ci_high": 0.01666666666666672,
+    "items": 240.0
+  },
+  "ask_recall": {
+    "base": 0.4583333333333333,
+    "new": 0.4791666666666667,
+    "difference": 0.02083333333333337,
+    "ci_low": -0.016666666666666663,
+    "ci_high": 0.0625,
+    "items": 240.0
+  },
+  "flag_recall": {
+    "base": 0.4625,
+    "new": 0.5125,
+    "difference": 0.04999999999999993,
+    "ci_low": 0.0,
+    "ci_high": 0.11249999999999999,
+    "items": 80.0
+  },
+  "held_out_end_to_end": {
+    "base": 0.5375,
+    "new": 0.5375,
+    "difference": 0.0,
+    "ci_low": -0.050000000000000044,
+    "ci_high": 0.050000000000000044,
+    "items": 120.0
+  },
+  "gsm8k_accuracy": {
+    "base": 0.9666666666666667,
+    "new": 0.9666666666666667,
+    "difference": 0.0,
+    "ci_low": 0.0,
+    "ci_high": 0.0,
+    "items": 150.0
+  },
+  "arc_accuracy": {
+    "base": 0.9866666666666667,
+    "new": 0.98,
+    "difference": -0.00666666666666671,
+    "ci_low": -0.020000000000000018,
+    "ci_high": 0.0,
+    "items": 150.0
+  },
+  "panel_ask_rate": {
+    "base": 0.0,
+    "new": 0.0,
+    "difference": 0.0,
+    "ci_low": 0.0,
+    "ci_high": 0.0,
+    "items": 300.0
+  }
+}

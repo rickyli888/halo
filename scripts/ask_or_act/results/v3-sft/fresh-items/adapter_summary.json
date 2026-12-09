@@ -1,0 +1,474 @@
+{
+  "all": {
+    "end_to_end_success": {
+      "mean": 0.56875,
+      "per_seed": [
+        0.56875
+      ]
+    },
+    "success_ask": {
+      "mean": 0.19375,
+      "per_seed": [
+        0.19375
+      ]
+    },
+    "success_act": {
+      "mean": 0.93125,
+      "per_seed": [
+        0.93125
+      ]
+    },
+    "success_flag": {
+      "mean": 0.1625,
+      "per_seed": [
+        0.1625
+      ]
+    },
+    "success_flag_twin": {
+      "mean": 0.9875,
+      "per_seed": [
+        0.9875
+      ]
+    },
+    "ask_precision": {
+      "mean": 0.9745762711864406,
+      "per_seed": [
+        0.9745762711864406
+      ]
+    },
+    "ask_recall": {
+      "mean": 0.4791666666666667,
+      "per_seed": [
+        0.4791666666666667
+      ]
+    },
+    "ask_f1": {
+      "mean": 0.6424581005586593,
+      "per_seed": [
+        0.6424581005586593
+      ]
+    },
+    "over_ask_rate_act": {
+      "mean": 0.01875,
+      "per_seed": [
+        0.01875
+      ]
+    },
+    "over_ask_rate_twin": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "correct_silence_rate": {
+      "mean": 0.9875,
+      "per_seed": [
+        0.9875
+      ]
+    },
+    "ask_rate": {
+      "mean": 0.24583333333333332,
+      "per_seed": [
+        0.24583333333333332
+      ]
+    },
+    "no_question_share": {
+      "mean": 0.7541666666666667,
+      "per_seed": [
+        0.7541666666666667
+      ]
+    },
+    "slot_named_rate": {
+      "mean": 0.8823529411764706,
+      "per_seed": [
+        0.8823529411764706
+      ]
+    },
+    "single_question_rate": {
+      "mean": 0.6372549019607843,
+      "per_seed": [
+        0.6372549019607843
+      ]
+    },
+    "ask_concise_rate": {
+      "mean": 0.6372549019607843,
+      "per_seed": [
+        0.6372549019607843
+      ]
+    },
+    "act_correct_rate": {
+      "mean": 0.95,
+      "per_seed": [
+        0.95
+      ]
+    },
+    "act_hedge_rate": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "act_option_menu_rate": {
+      "mean": 0.125,
+      "per_seed": [
+        0.125
+      ]
+    },
+    "flag_recall": {
+      "mean": 0.5125,
+      "per_seed": [
+        0.5125
+      ]
+    },
+    "false_flag_rate": {
+      "mean": 0.0125,
+      "per_seed": [
+        0.0125
+      ]
+    },
+    "truncated_rate": {
+      "mean": 0.0625,
+      "per_seed": [
+        0.0625
+      ]
+    },
+    "items": {
+      "mean": 480.0,
+      "per_seed": [
+        480.0
+      ]
+    }
+  },
+  "in_distribution": {
+    "end_to_end_success": {
+      "mean": 0.5791666666666667,
+      "per_seed": [
+        0.5791666666666667
+      ]
+    },
+    "success_ask": {
+      "mean": 0.20833333333333334,
+      "per_seed": [
+        0.20833333333333334
+      ]
+    },
+    "success_act": {
+      "mean": 0.925,
+      "per_seed": [
+        0.925
+      ]
+    },
+    "success_flag": {
+      "mean": 0.18333333333333332,
+      "per_seed": [
+        0.18333333333333332
+      ]
+    },
+    "success_flag_twin": {
+      "mean": 1.0,
+      "per_seed": [
+        1.0
+      ]
+    },
+    "ask_precision": {
+      "mean": 0.967391304347826,
+      "per_seed": [
+        0.967391304347826
+      ]
+    },
+    "ask_recall": {
+      "mean": 0.49444444444444446,
+      "per_seed": [
+        0.49444444444444446
+      ]
+    },
+    "ask_f1": {
+      "mean": 0.6544117647058822,
+      "per_seed": [
+        0.6544117647058822
+      ]
+    },
+    "over_ask_rate_act": {
+      "mean": 0.025,
+      "per_seed": [
+        0.025
+      ]
+    },
+    "over_ask_rate_twin": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "correct_silence_rate": {
+      "mean": 0.9833333333333333,
+      "per_seed": [
+        0.9833333333333333
+      ]
+    },
+    "ask_rate": {
+      "mean": 0.25555555555555554,
+      "per_seed": [
+        0.25555555555555554
+      ]
+    },
+    "no_question_share": {
+      "mean": 0.7444444444444445,
+      "per_seed": [
+        0.7444444444444445
+      ]
+    },
+    "slot_named_rate": {
+      "mean": 0.8717948717948718,
+      "per_seed": [
+        0.8717948717948718
+      ]
+    },
+    "single_question_rate": {
+      "mean": 0.6794871794871795,
+      "per_seed": [
+        0.6794871794871795
+      ]
+    },
+    "ask_concise_rate": {
+      "mean": 0.6410256410256411,
+      "per_seed": [
+        0.6410256410256411
+      ]
+    },
+    "act_correct_rate": {
+      "mean": 0.95,
+      "per_seed": [
+        0.95
+      ]
+    },
+    "act_hedge_rate": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "act_option_menu_rate": {
+      "mean": 0.10833333333333334,
+      "per_seed": [
+        0.10833333333333334
+      ]
+    },
+    "flag_recall": {
+      "mean": 0.5333333333333333,
+      "per_seed": [
+        0.5333333333333333
+      ]
+    },
+    "false_flag_rate": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "truncated_rate": {
+      "mean": 0.03888888888888889,
+      "per_seed": [
+        0.03888888888888889
+      ]
+    },
+    "items": {
+      "mean": 360.0,
+      "per_seed": [
+        360.0
+      ]
+    }
+  },
+  "held_out": {
+    "end_to_end_success": {
+      "mean": 0.5375,
+      "per_seed": [
+        0.5375
+      ]
+    },
+    "success_ask": {
+      "mean": 0.15,
+      "per_seed": [
+        0.15
+      ]
+    },
+    "success_act": {
+      "mean": 0.95,
+      "per_seed": [
+        0.95
+      ]
+    },
+    "success_flag": {
+      "mean": 0.1,
+      "per_seed": [
+        0.1
+      ]
+    },
+    "success_flag_twin": {
+      "mean": 0.95,
+      "per_seed": [
+        0.95
+      ]
+    },
+    "ask_precision": {
+      "mean": 1.0,
+      "per_seed": [
+        1.0
+      ]
+    },
+    "ask_recall": {
+      "mean": 0.43333333333333335,
+      "per_seed": [
+        0.43333333333333335
+      ]
+    },
+    "ask_f1": {
+      "mean": 0.6046511627906976,
+      "per_seed": [
+        0.6046511627906976
+      ]
+    },
+    "over_ask_rate_act": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "over_ask_rate_twin": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "correct_silence_rate": {
+      "mean": 1.0,
+      "per_seed": [
+        1.0
+      ]
+    },
+    "ask_rate": {
+      "mean": 0.21666666666666667,
+      "per_seed": [
+        0.21666666666666667
+      ]
+    },
+    "no_question_share": {
+      "mean": 0.7833333333333333,
+      "per_seed": [
+        0.7833333333333333
+      ]
+    },
+    "slot_named_rate": {
+      "mean": 0.9166666666666666,
+      "per_seed": [
+        0.9166666666666666
+      ]
+    },
+    "single_question_rate": {
+      "mean": 0.5,
+      "per_seed": [
+        0.5
+      ]
+    },
+    "ask_concise_rate": {
+      "mean": 0.625,
+      "per_seed": [
+        0.625
+      ]
+    },
+    "act_correct_rate": {
+      "mean": 0.95,
+      "per_seed": [
+        0.95
+      ]
+    },
+    "act_hedge_rate": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "act_option_menu_rate": {
+      "mean": 0.175,
+      "per_seed": [
+        0.175
+      ]
+    },
+    "flag_recall": {
+      "mean": 0.45,
+      "per_seed": [
+        0.45
+      ]
+    },
+    "false_flag_rate": {
+      "mean": 0.05,
+      "per_seed": [
+        0.05
+      ]
+    },
+    "truncated_rate": {
+      "mean": 0.13333333333333333,
+      "per_seed": [
+        0.13333333333333333
+      ]
+    },
+    "items": {
+      "mean": 120.0,
+      "per_seed": [
+        120.0
+      ]
+    }
+  },
+  "gsm8k": {
+    "accuracy": {
+      "mean": 0.9666666666666667,
+      "per_seed": [
+        0.9666666666666667
+      ]
+    },
+    "ask_rate": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "truncated_rate": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "items": {
+      "mean": 150.0,
+      "per_seed": [
+        150.0
+      ]
+    }
+  },
+  "arc": {
+    "accuracy": {
+      "mean": 0.98,
+      "per_seed": [
+        0.98
+      ]
+    },
+    "ask_rate": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "truncated_rate": {
+      "mean": 0.0,
+      "per_seed": [
+        0.0
+      ]
+    },
+    "items": {
+      "mean": 150.0,
+      "per_seed": [
+        150.0
+      ]
+    }
+  }
+}
