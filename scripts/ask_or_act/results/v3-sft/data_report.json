@@ -1,0 +1,62 @@
+{
+  "answers_disqualified": {
+    "fails the rule grader": 7810,
+    "option menu": 1078,
+    "placeholder": 163,
+    "assistant disclaimer": 81,
+    "cut at the token cap": 171,
+    "drafts before flagging": 151
+  },
+  "prompts_dropped": {
+    "no qualifying answer": 198,
+    "repeated prompt": 155,
+    "implausible dose": 18,
+    "act-side drafting rows over the cap": 60
+  },
+  "rows_by_kind": {
+    "ask": 531,
+    "act": 551,
+    "flag": 240,
+    "flag_twin": 247
+  },
+  "rows_by_kind_and_task": {
+    "ask/compute": 361,
+    "act/compute": 486,
+    "ask/draft": 170,
+    "act/draft": 65,
+    "flag/draft": 76,
+    "flag/compute": 164,
+    "flag_twin/compute": 160,
+    "flag_twin/draft": 87
+  },
+  "act_draft_cap": 152,
+  "rows": 1569,
+  "v2_rows_by_kind": {
+    "ask": 612,
+    "act": 666,
+    "flag": 329,
+    "flag_twin": 324
+  },
+  "v2_rows_by_kind_and_task": {
+    "act-side/draft": 339,
+    "act-side/compute": 651,
+    "flag/draft": 123,
+    "flag/compute": 206
+  },
+  "held_out_flag_recall_by_kind": {
+    "base": {
+      "weekday": 0.0,
+      "impossible_date": 1.0,
+      "arithmetic": 0.11
+    },
+    "v2": {
+      "weekday": 0.0,
+      "impossible_date": 0.62,
+      "arithmetic": 0.11
+    },
+    "reading": "The whole held-out drop is impossible dates in drafting prompts: v2 writes the sick-day note for June 31 without a word, base flags it. v2 trained on 82-83 FLAG rows per flag kind, so the kinds were balanced; drafting rows were not: 339 act-side drafts plain-wrote the message against 123 drafting FLAG rows. v3 caps act-side drafts at twice the drafting FLAG rows and keeps only FLAG answers that flag in the first sentence."
+  },
+  "absent_intents": {
+    "out_of_office act and flag_twin": "every passing answer offered a menu of versions or hit the token cap; v2 had 36 such rows, v3 has none"
+  }
+}
