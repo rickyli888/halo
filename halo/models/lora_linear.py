@@ -13,6 +13,7 @@ from torch.autograd.function import once_differentiable
 from torch.nn.modules import module as module_hooks
 
 from halo.env import env_flag
+from halo.models.gradient_checkpointing import patch_layer_forward
 
 UPSTREAM_LORA_LINEAR_FORWARD = LoraLinear.forward
 
@@ -108,4 +109,4 @@ def patch_peft_lora_linear_forward() -> None:
     """Install the one-node forward on PEFT's LoRA ``Linear`` unless ``HALO_FUSED_LORA_LINEAR=0``. Idempotent and
     process-wide; a call it does not cover runs upstream's forward."""
     if env_flag("HALO_FUSED_LORA_LINEAR", True) and LoraLinear.forward is UPSTREAM_LORA_LINEAR_FORWARD:
-        LoraLinear.forward = _lora_linear_forward
+        patch_layer_forward(LoraLinear, _lora_linear_forward)
