@@ -62,12 +62,15 @@ def build_command(step: str, eval_args: Sequence[str]) -> str:
             + "; ".join(
                 f"{command} > $OUT/{name}.txt 2>&1; echo {name}=$? | tee -a $OUT/status.txt; tail -5 $OUT/{name}.txt"
                 for name, command in (
-                    ("ruff_check", "ruff check scripts/proactive_workspace tests/cpu/proactive_workspace"),
-                    ("ruff_format", "ruff format --check scripts/proactive_workspace tests/cpu/proactive_workspace"),
+                    ("ruff_check", "ruff check --no-cache scripts/proactive_workspace tests/cpu/proactive_workspace"),
+                    (
+                        "ruff_format",
+                        "ruff format --check --no-cache scripts/proactive_workspace tests/cpu/proactive_workspace",
+                    ),
                     (
                         "pytest",
                         "python -m pytest -m cpu -q -p no:cacheprovider tests/cpu/proactive_workspace "
-                        "tests/cpu/conventions",
+                        "tests/cpu/conventions tests/cpu/config/test_examples_parse.py tests/cpu/config/test_examples_roster.py",
                     ),
                 )
             )
