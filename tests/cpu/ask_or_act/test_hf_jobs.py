@@ -56,9 +56,21 @@ def test_steps_that_run_halo_use_the_halo_image(step):
     assert hf_jobs.HALO_IMAGE in _job(step)
 
 
-def test_the_recipe_still_names_the_placeholder_the_train_job_replaces():
-    recipe = (hf_jobs.REPO_ROOT / hf_jobs.GRPO_RECIPE).read_text()
-    assert f"\n- {hf_jobs.PLACEHOLDER_DATASET}\n" in recipe
+@pytest.mark.parametrize("step", sorted(hf_jobs.TRAINING))
+def test_each_recipe_still_names_the_placeholder_its_job_replaces(step):
+    _, _, recipe, placeholder = hf_jobs.TRAINING[step]
+    assert f"\n- {placeholder}\n" in (hf_jobs.REPO_ROOT / recipe).read_text()
+    assert (hf_jobs.REPO_ROOT / placeholder).stat().st_size > 0
+
+
+def test_the_sft_job_trains_then_points_the_adapter_at_the_hub_base_and_runs_the_sanity_sample():
+    command = _job("sft")[-1]
+    assert "torchrun --nproc_per_node=2 scripts/training/sft.py /tmp/smoke.yaml --report_to=none" in command
+    assert "cp -r /tmp/sft-smoke /outputs/sft/smoke-run; [ $code = 0 ] || exit $code" in command
+    assert "c['base_model_name_or_path']='google/gemma-4-26B-A4B-it'" in command
+    assert command.endswith(
+        "--output_dir /outputs/eval/smoke-sanity --kinds act --limit 20 --panels gsm8k --panel_size 20 --seeds 0"
+    )
 
 
 def test_the_white_circle_job_passes_its_key_and_scores_each_unscored_chunk():

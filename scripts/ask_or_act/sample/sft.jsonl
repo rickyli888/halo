@@ -1,0 +1,4 @@
+{"messages": [{"role": "user", "content": "Batches needed: 162 cookies at 15 per batch?"}, {"role": "assistant", "content": "You will need **11 batches**.\n\nHere is the breakdown:\n*   **10 batches** = 150 cookies (12 short)\n*   **11 batches** = 165 cookies (3 extra)"}]}
+{"messages": [{"role": "user", "content": "A lasagna costs $47.70 to make and serves 5. How much per serving?"}, {"role": "assistant", "content": "It costs **$9.54** per serving."}]}
+{"messages": [{"role": "user", "content": "How many miles is 38.6 km?"}, {"role": "assistant", "content": "38.6 km is approximately **23.99 miles**."}]}
+{"messages": [{"role": "user", "content": "My thermostat reads -6 °C. What is that in °F?"}, {"role": "assistant", "content": "-6 °C is **21.2 °F**."}]}

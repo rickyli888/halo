@@ -55,14 +55,19 @@ def select_items(items: Sequence[Item], limit: int | None) -> list[Item]:
     return interleaved[:limit]
 
 
-def load_panels(size: int) -> list[dict[str, str]]:
+def _panel_indices(length: int, size: int) -> list[int]:
+    """The first ``size`` of the panel's fixed PANEL_SIZE questions, so a smaller panel is a subset of the full one."""
+    return sorted(random.Random(PANEL_SEED).sample(range(length), PANEL_SIZE))[:size]
+
+
+def load_panels(size: int, names: Sequence[str] = metrics.PANELS) -> list[dict[str, str]]:
     """``size`` fixed GSM8K test and ARC-Challenge test questions as rows of id, panel, prompt and reference."""
     # Imported here so `compare` and the CPU tests run without the datasets stack.
     from datasets import load_dataset  # noqa: PLC0415
 
     panels = []
     gsm8k = load_dataset("openai/gsm8k", "main", split="test")
-    for index in sorted(random.Random(PANEL_SEED).sample(range(len(gsm8k)), size)):
+    for index in _panel_indices(len(gsm8k), size) if "gsm8k" in names else ():
         row = gsm8k[index]
         panels.append(
             {
@@ -73,7 +78,7 @@ def load_panels(size: int) -> list[dict[str, str]]:
             }
         )
     arc = load_dataset("allenai/ai2_arc", "ARC-Challenge", split="test")
-    for index in sorted(random.Random(PANEL_SEED).sample(range(len(arc)), size)):
+    for index in _panel_indices(len(arc), size) if "arc" in names else ():
         row = arc[index]
         letters = "ABCDE"[: len(row["choices"]["label"])]
         options = "\n".join(f"{letter}. {text}" for letter, text in zip(letters, row["choices"]["text"], strict=True))
@@ -206,8 +211,8 @@ def grade_rows(
 
 def run(args: argparse.Namespace) -> None:
     item_seed = fresh_seed() if args.fresh_seed else args.item_seed
-    items = select_items(eval_items(item_seed), args.limit)
-    panels = load_panels(args.panel_size) if args.panel_size else []
+    items = select_items([item for item in eval_items(item_seed) if item.kind in args.kinds], args.limit)
+    panels = load_panels(args.panel_size, args.panels) if args.panel_size else []
     started = time.monotonic()
     generate = load_generator(
         args.model,
@@ -298,7 +303,11 @@ def build_parser() -> argparse.ArgumentParser:
     item_seeds.add_argument("--item_seed", type=int, default=EVAL_ITEM_SEED)
     item_seeds.add_argument("--fresh_seed", action="store_true", help="draw a new item seed, recorded in run.json")
     run_parser.add_argument("--limit", type=int, default=None, help="items, round-robin over kinds (smoke runs)")
-    run_parser.add_argument("--panel_size", type=int, default=PANEL_SIZE, help="GSM8K and ARC questions each; 0 skips")
+    run_parser.add_argument(
+        "--panel_size", type=int, default=PANEL_SIZE, help="GSM8K and ARC questions each, at most 150; 0 skips"
+    )
+    run_parser.add_argument("--panels", nargs="+", choices=metrics.PANELS, default=list(metrics.PANELS))
+    run_parser.add_argument("--kinds", nargs="+", choices=KINDS, default=list(KINDS), help="item kinds to run")
     run_parser.add_argument("--max_new_tokens", type=int, default=256)
     run_parser.add_argument("--batch_size", type=int, default=128)
     run_parser.add_argument("--attn_implementation", default=None, help="default: the family's training choice")

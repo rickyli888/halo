@@ -85,6 +85,10 @@ def test_select_items_takes_the_kinds_round_robin():
     assert [item.kind for item in selected] == list(KINDS) * 2
 
 
+def test_a_smaller_panel_is_the_start_of_the_full_one():
+    assert eval_proactive._panel_indices(1319, 20) == eval_proactive._panel_indices(1319, 150)[:20]
+
+
 def test_grade_rows_grades_items_then_panels():
     items = eval_proactive.select_items(eval_items(), 2)
     panels = [{"item_id": "gsm8k-1", "panel": "gsm8k", "prompt": "q", "reference": "#### 4"}]

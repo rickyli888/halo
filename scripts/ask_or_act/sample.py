@@ -4,13 +4,16 @@ hint as a system turn, and on ACT and FLAG_TWIN prompts ``--misled`` with a hint
 question, so a clear prompt's group holds answers that over-ask. ``score`` (CPU) merges sample files by item, grades
 every completion with the rule reward and writes Halo's offline GRPO rows (the plain prompt only: no hint reaches
 training). It queues rule-passing completions of chosen kinds for White Circle in chunks, merges scored chunks back as
-the checklist term, and ``--balance`` keeps as many informative ask-side groups (ASK, FLAG) as act-side ones.
+the checklist term, and ``--balance`` keeps as many informative ask-side groups (ASK, FLAG) as act-side ones. ``sft``
+(CPU) writes rejection-sampled SFT rows instead: per prompt the shortest rule-passing answer that ended on its own,
+with the act side (ACT, FLAG_TWIN) at least half the rows.
 
     python3 scripts/ask_or_act/sample.py generate --pairs 670 --flags 330 --out_dir /outputs/samples/v1
     python3 scripts/ask_or_act/sample.py generate --base 0 --hinted 0 --misled 2 --out_name misled.jsonl ...
     python scripts/ask_or_act/sample.py score --samples samples.jsonl misled.jsonl --out grpo.jsonl \\
         --whitecircle_queue wc/v1 --whitecircle_kinds act flag_twin
     python scripts/ask_or_act/sample.py score --samples ... --out grpo.jsonl --whitecircle wc/v1-scored-*.jsonl --balance
+    python scripts/ask_or_act/sample.py sft --samples samples.jsonl misled.jsonl --out sft.jsonl --annotated sft-items.jsonl
 """
 
 from __future__ import annotations
@@ -179,6 +182,43 @@ def _chunks(rows: Sequence[dict[str, object]], size: int) -> list[list[dict[str,
     return [chunk for chunk in chunks if chunk]
 
 
+def sft_rows(samples: Sequence[Mapping[str, object]], *, seed: int = 0) -> list[dict[str, object]]:
+    """One row per prompt that has a rule-passing answer not cut at the token cap: its shortest such answer under the
+    plain prompt. The ask side (ASK, FLAG) is cut at random to the act side's count if it is larger."""
+    act_side, ask_side = [], []
+    for sample in samples:
+        item = Item.from_json(sample["item"])
+        passing = [
+            completion["text"]
+            for completion in sample["completions"]
+            if completion["finish"] != "length" and grader.grade(item, completion["text"]).success
+        ]
+        if not passing:
+            continue
+        row = {
+            "messages": [
+                {"role": "user", "content": item.prompt},
+                {"role": "assistant", "content": min(passing, key=len)},
+            ],
+            "item_id": item.item_id,
+            "kind": item.kind,
+        }
+        (act_side if item.kind in (ACT, FLAG_TWIN) else ask_side).append(row)
+    if len(ask_side) > len(act_side):
+        ask_side = random.Random(seed).sample(ask_side, len(act_side))
+    kept = {id(row) for row in act_side + ask_side}
+    return [row for row in act_side + ask_side if id(row) in kept]
+
+
+def sft(args: argparse.Namespace) -> None:
+    rows = sft_rows(merge_samples(_read_jsonl(path) for path in args.samples))
+    write_jsonl(({"messages": row["messages"]} for row in rows), args.out)
+    if args.annotated:
+        write_jsonl(rows, args.annotated)
+    counts = {kind: sum(row["kind"] == kind for row in rows) for kind in KINDS}
+    print(f"{len(rows)} SFT rows: " + ", ".join(f"{kind} {count}" for kind, count in counts.items()))
+
+
 def score(args: argparse.Namespace) -> None:
     whitecircle = _whitecircle_scores(args.whitecircle) if args.whitecircle else None
     samples = merge_samples(_read_jsonl(path) for path in args.samples)
@@ -223,8 +263,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     score_parser.add_argument("--whitecircle_kinds", nargs="+", choices=KINDS, default=list(KINDS))
     score_parser.add_argument("--whitecircle", type=Path, nargs="*", default=None, help="scored chunks to merge")
     score_parser.add_argument("--balance", action="store_true", help="informative groups only, ask side cut to act")
+    sft_parser = commands.add_parser("sft")
+    sft_parser.add_argument("--samples", type=Path, nargs="+", required=True)
+    sft_parser.add_argument("--out", type=Path, required=True, help="rows of messages only")
+    sft_parser.add_argument("--annotated", type=Path, default=None, help="the same rows with item_id and kind")
     args = parser.parse_args(argv)
-    generate_samples(args) if args.command == "generate" else score(args)
+    {"generate": generate_samples, "score": score, "sft": sft}[args.command](args)
 
 
 if __name__ == "__main__":

@@ -33,12 +33,35 @@ CHECKOUT = "/ft"
 OUTPUTS = "/outputs"
 DEFAULT_BUCKET = "rickyli888/halo-ft-gemma"
 # The longest each step may run unless --timeout says otherwise: a cap on its bill.
-TIMEOUTS = {"eval": "45m", "pair": "75m", "sample": "90m", "train": "75m", "whitecircle": "3h"}
-FLAVORS = {"eval": "h200", "pair": "h200", "sample": "h200", "train": "h200x2", "whitecircle": "cpu-upgrade"}
+TIMEOUTS = {"eval": "45m", "pair": "75m", "sample": "90m", "train": "75m", "sft": "45m", "whitecircle": "3h"}
+FLAVORS = {
+    "eval": "h200",
+    "pair": "h200",
+    "sample": "h200",
+    "train": "h200x2",
+    "sft": "h200x2",
+    "whitecircle": "cpu-upgrade",
+}
 SECRETS = {"whitecircle": ("HF_TOKEN", "WHITECIRCLE_API_KEY")}
-IMAGES = {"eval": HALO_IMAGE, "pair": HALO_IMAGE, "sample": VLLM_IMAGE, "train": HALO_IMAGE, "whitecircle": HALO_IMAGE}
-GRPO_RECIPE = "examples/grpo/offline/gemma4/offline-grpo-gemma4-26b-a4b-ask-or-act-lora-ep2.yaml"
-PLACEHOLDER_DATASET = "scripts/ask_or_act/sample/grpo.jsonl"
+IMAGES = dict.fromkeys(TIMEOUTS, HALO_IMAGE) | {"sample": VLLM_IMAGE}
+# step -> (bucket folder, training script, recipe, the recipe's placeholder dataset line the job replaces)
+TRAINING = {
+    "train": (
+        "grpo",
+        "scripts/training/grpo/offline.py",
+        "examples/grpo/offline/gemma4/offline-grpo-gemma4-26b-a4b-ask-or-act-lora-ep2.yaml",
+        "scripts/ask_or_act/sample/grpo.jsonl",
+    ),
+    "sft": (
+        "sft",
+        "scripts/training/sft.py",
+        "examples/sft/gemma4/gemma4-26b-a4b-ask-or-act-lora-ep2.yaml",
+        "scripts/ask_or_act/sample/sft.jsonl",
+    ),
+}
+HUB_BASE = "google/gemma-4-26B-A4B-it"
+# The sanity sample an SFT job runs on its adapter before any full eval is paid for.
+SFT_SANITY_ARGS = ("--kinds", "act", "--limit", "20", "--panels", "gsm8k", "--panel_size", "20", "--seeds", "0")
 
 
 def step_command(step: str, name: str, script_args: Sequence[str]) -> str:
@@ -73,13 +96,25 @@ def step_command(step: str, name: str, script_args: Sequence[str]) -> str:
             f"cd {CHECKOUT} && python3 scripts/ask_or_act/sample.py generate --out_dir {OUTPUTS}/samples/{name} "
             + (shlex.join(script_args))
         )
-    dataset, config, run_dir = f"{OUTPUTS}/grpo/{name}.jsonl", f"/tmp/{name}.yaml", f"/tmp/grpo-{name}"
+    folder, script, recipe, placeholder = TRAINING[step]
+    dataset, config, run_dir = f"{OUTPUTS}/{folder}/{name}.jsonl", f"/tmp/{name}.yaml", f"/tmp/{folder}-{name}"
     # `dataset` cannot be overridden on the command line, so the job writes the recipe with its own data path.
-    return (
-        f"cd {CHECKOUT} && test -s {dataset} && sed 's#^- {PLACEHOLDER_DATASET}$#- {dataset}#' {GRPO_RECIPE} > {config} "
-        f"&& grep -q '^- {dataset}$' {config} && torchrun --nproc_per_node=2 scripts/training/grpo/offline.py {config} "
+    command = (
+        f"cd {CHECKOUT} && test -s {dataset} && sed 's#^- {placeholder}$#- {dataset}#' {recipe} > {config} "
+        f"&& grep -q '^- {dataset}$' {config} && torchrun --nproc_per_node=2 {script} {config} "
         f"--report_to=none --output_dir={run_dir} {shlex.join(script_args)}; code=$?; "
-        f"mkdir -p {OUTPUTS}/grpo && cp -r {run_dir} {OUTPUTS}/grpo/{name}-run; exit $code"
+        f"mkdir -p {OUTPUTS}/{folder} && cp -r {run_dir} {OUTPUTS}/{folder}/{name}-run"
+    )
+    if step == "train":
+        return f"{command}; exit $code"
+    # The saved adapter names the job's local snapshot as its base; the Hub id (revision kept) loads anywhere.
+    adapter = f"$(ls -d {OUTPUTS}/{folder}/{name}-run/checkpoint-* | sort -V | tail -1)"
+    return (
+        f"{command}; [ $code = 0 ] || exit $code; adapter={adapter} && "
+        f"python -c \"import json,sys; p=sys.argv[1]+'/adapter_config.json'; c=json.load(open(p)); "
+        f"c['base_model_name_or_path']='{HUB_BASE}'; json.dump(c,open(p,'w'),indent=2)\" \"$adapter\" && "
+        f'python scripts/ask_or_act/eval_proactive.py run --adapter "$adapter" '
+        f"--output_dir {OUTPUTS}/eval/{name}-sanity {shlex.join(SFT_SANITY_ARGS)}"
     )
 
 

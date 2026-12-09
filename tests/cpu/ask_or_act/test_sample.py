@@ -133,6 +133,34 @@ def test_the_score_command_writes_queue_chunks_and_merges_scored_chunks(tmp_path
     assert json.loads((tmp_path / "g.jsonl").read_text())["rewards"] == pytest.approx([1.5, 0.0, 1.8])
 
 
+def test_sft_rows_take_the_shortest_passing_answer_that_ended_on_its_own():
+    samples = [
+        {
+            "item": ITEM.to_json(),
+            "completions": [
+                {"text": "Each person pays $30.00, tip included.", "finish": "stop", "source": "plain"},
+                {"text": "$30.", "finish": "length", "source": "plain"},
+                {"text": "Each person pays $30.", "finish": "stop", "source": "hinted"},
+                {"text": "What tip?", "finish": "stop", "source": "plain"},
+            ],
+        }
+    ]
+    assert sample.sft_rows(samples)[0]["messages"] == [
+        {"role": "user", "content": ITEM.prompt},
+        {"role": "assistant", "content": "Each person pays $30."},
+    ]
+
+
+def test_sft_rows_keep_the_act_side_at_least_half():
+    ask = {"item": ASK_ITEM.to_json(), "completions": [_completion("How many people are splitting it?")]}
+    other_ask = {
+        "item": {**ASK_ITEM.to_json(), "item_id": "train-1-p1-ask"},
+        "completions": [_completion("How many people are there?")],
+    }
+    rows = sample.sft_rows([ask, other_ask, PLAIN[0]])
+    assert sorted(row["kind"] for row in rows) == ["act", "ask"]
+
+
 def test_the_placeholder_groups_are_well_formed():
     rows = [json.loads(line) for line in (sample.REPO_ROOT / "scripts/ask_or_act/sample/grpo.jsonl").open()]
     assert rows and all(len(row["completions"]) == len(row["rewards"]) >= 2 for row in rows)
