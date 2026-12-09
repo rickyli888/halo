@@ -34,6 +34,7 @@ lora_target_modules:               # attention only; expert projections need EP 
 # --- Dataset ---
 dataset:
 - scripts/ask_or_act/sample/sft.jsonl
+conversation_field: messages
 packing: true
 max_length: 2048
 

@@ -1,8 +1,10 @@
 """The HuggingFace Jobs launcher: each step's image, timeout cap, token secret, mounts and command."""
 
+import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 from scripts.ask_or_act import hf_jobs
 
@@ -61,6 +63,13 @@ def test_each_recipe_still_names_the_placeholder_its_job_replaces(step):
     _, _, recipe, placeholder = hf_jobs.TRAINING[step]
     assert f"\n- {placeholder}\n" in (hf_jobs.REPO_ROOT / recipe).read_text()
     assert (hf_jobs.REPO_ROOT / placeholder).stat().st_size > 0
+
+
+def test_the_sft_placeholder_rows_carry_the_recipe_s_conversation_field():
+    _, _, recipe, placeholder = hf_jobs.TRAINING["sft"]
+    field = yaml.safe_load((hf_jobs.REPO_ROOT / recipe).read_text())["conversation_field"]
+    rows = [json.loads(line) for line in (hf_jobs.REPO_ROOT / placeholder).read_text().splitlines()]
+    assert rows and all([turn["role"] for turn in row[field]] == ["user", "assistant"] for row in rows)
 
 
 def test_the_sft_job_trains_then_points_the_adapter_at_the_hub_base_and_runs_the_sanity_sample():
