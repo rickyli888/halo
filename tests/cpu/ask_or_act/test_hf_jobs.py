@@ -46,7 +46,9 @@ def test_the_train_job_points_the_recipe_at_its_data_and_keeps_the_run_even_when
     command = _job("train")[-1]
     assert "sed 's#^- scripts/ask_or_act/sample/grpo.jsonl$#- /outputs/grpo/smoke.jsonl#'" in command
     assert "torchrun --nproc_per_node=2 scripts/training/grpo/offline.py /tmp/smoke.yaml --report_to=none" in command
-    assert command.endswith("cp -r /tmp/grpo-smoke /outputs/grpo/smoke-run; exit $code")
+    assert command.endswith(
+        "rm -rf /outputs/grpo/smoke-run && cp -r /tmp/grpo-smoke /outputs/grpo/smoke-run; exit $code"
+    )
 
 
 def test_every_step_has_a_timeout_a_flavor_and_an_image():
@@ -75,7 +77,8 @@ def test_the_sft_placeholder_rows_carry_the_recipe_s_conversation_field():
 def test_the_sft_job_trains_then_points_the_adapter_at_the_hub_base_and_runs_the_sanity_sample():
     command = _job("sft")[-1]
     assert "torchrun --nproc_per_node=2 scripts/training/sft.py /tmp/smoke.yaml --report_to=none" in command
-    assert "cp -r /tmp/sft-smoke /outputs/sft/smoke-run; [ $code = 0 ] || exit $code" in command
+    assert "rm -rf /outputs/sft/smoke-run && cp -r /tmp/sft-smoke /outputs/sft/smoke-run; [ $code = 0 ]" in command
+    assert "find /outputs/sft/smoke-run -name adapter_config.json | sort -V | tail -1" in command
     assert "c['base_model_name_or_path']='google/gemma-4-26B-A4B-it'" in command
     assert command.endswith(
         "--output_dir /outputs/eval/smoke-sanity --kinds act --limit 20 --panels gsm8k --panel_size 20 --seeds 0"

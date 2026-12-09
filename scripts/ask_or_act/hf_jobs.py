@@ -103,12 +103,14 @@ def step_command(step: str, name: str, script_args: Sequence[str]) -> str:
         f"cd {CHECKOUT} && test -s {dataset} && sed 's#^- {placeholder}$#- {dataset}#' {recipe} > {config} "
         f"&& grep -q '^- {dataset}$' {config} && torchrun --nproc_per_node=2 {script} {config} "
         f"--report_to=none --output_dir={run_dir} {shlex.join(script_args)}; code=$?; "
-        f"mkdir -p {OUTPUTS}/{folder} && cp -r {run_dir} {OUTPUTS}/{folder}/{name}-run"
+        f"mkdir -p {OUTPUTS}/{folder} && rm -rf {OUTPUTS}/{folder}/{name}-run && "
+        f"cp -r {run_dir} {OUTPUTS}/{folder}/{name}-run"
     )
     if step == "train":
         return f"{command}; exit $code"
     # The saved adapter names the job's local snapshot as its base; the Hub id (revision kept) loads anywhere.
-    adapter = f"$(ls -d {OUTPUTS}/{folder}/{name}-run/checkpoint-* | sort -V | tail -1)"
+    # The last save holds the adapter: a checkpoint-N directory, or the run's root when no step save ran.
+    adapter = f'$(dirname "$(find {OUTPUTS}/{folder}/{name}-run -name adapter_config.json | sort -V | tail -1)")'
     return (
         f"{command}; [ $code = 0 ] || exit $code; adapter={adapter} && "
         f"python -c \"import json,sys; p=sys.argv[1]+'/adapter_config.json'; c=json.load(open(p)); "
