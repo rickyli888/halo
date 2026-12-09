@@ -2,7 +2,9 @@
 image; ``sample`` runs sample.py's generation in Halo's vLLM image; ``train`` runs the offline GRPO recipe at EP=2 on
 two GPUs over ``/outputs/grpo/<name>.jsonl``, checkpoints on the job's disk, copied to ``/outputs/grpo/<name>-run``
 when it ends; ``whitecircle`` scores each ``/outputs/whitecircle/<name>-queue-NNN.jsonl`` chunk with
-whitecircle_reward.yaml into ``<name>-scored-NNN.jsonl`` on a CPU flavor, in order, skipping chunks already scored. The job runs this checkout's tracked and new files
+whitecircle_reward.yaml into ``<name>-scored-NNN.jsonl`` on a CPU flavor, in order, skipping chunks already scored; ``pair`` runs the eval
+on the base model and then with ``--adapter`` over it, same items and seeds, and writes the paired ``compare`` to
+``/outputs/eval/<name>/compare.json``. The job runs this checkout's tracked and new files
 (synced to a bucket and mounted read-only, never git-ignored files such as .env) and writes under ``/outputs``, the
 bucket ``--bucket``. The model downloads to the job's own disk. HF_TOKEN is passed as a job secret from this
 environment, so run it as
@@ -31,10 +33,10 @@ CHECKOUT = "/ft"
 OUTPUTS = "/outputs"
 DEFAULT_BUCKET = "rickyli888/halo-ft-gemma"
 # The longest each step may run unless --timeout says otherwise: a cap on its bill.
-TIMEOUTS = {"eval": "45m", "sample": "90m", "train": "75m", "whitecircle": "3h"}
-FLAVORS = {"eval": "h200", "sample": "h200", "train": "h200x2", "whitecircle": "cpu-upgrade"}
+TIMEOUTS = {"eval": "45m", "pair": "75m", "sample": "90m", "train": "75m", "whitecircle": "3h"}
+FLAVORS = {"eval": "h200", "pair": "h200", "sample": "h200", "train": "h200x2", "whitecircle": "cpu-upgrade"}
 SECRETS = {"whitecircle": ("HF_TOKEN", "WHITECIRCLE_API_KEY")}
-IMAGES = {"eval": HALO_IMAGE, "sample": VLLM_IMAGE, "train": HALO_IMAGE, "whitecircle": HALO_IMAGE}
+IMAGES = {"eval": HALO_IMAGE, "pair": HALO_IMAGE, "sample": VLLM_IMAGE, "train": HALO_IMAGE, "whitecircle": HALO_IMAGE}
 GRPO_RECIPE = "examples/grpo/offline/gemma4/offline-grpo-gemma4-26b-a4b-ask-or-act-lora-ep2.yaml"
 PLACEHOLDER_DATASET = "scripts/ask_or_act/sample/grpo.jsonl"
 
@@ -45,6 +47,18 @@ def step_command(step: str, name: str, script_args: Sequence[str]) -> str:
             f"cd {CHECKOUT} && python -m pytest -q -p no:cacheprovider tests/cpu/ask_or_act && "
             f"python scripts/ask_or_act/eval_proactive.py run --output_dir {OUTPUTS}/eval/{name} "
             + shlex.join(script_args)
+        )
+    if step == "pair":
+        if "--adapter" not in script_args:
+            raise SystemExit("the pair step needs --adapter <dir or hub id> after --")
+        at = script_args.index("--adapter")
+        adapter, shared = script_args[at + 1], [*script_args[:at], *script_args[at + 2 :]]
+        run_dir, evaluate = f"{OUTPUTS}/eval/{name}", "python scripts/ask_or_act/eval_proactive.py"
+        return (
+            f"cd {CHECKOUT} && python -m pytest -q -p no:cacheprovider tests/cpu/ask_or_act && "
+            f"{evaluate} run --output_dir {run_dir}/base {shlex.join(shared)} && "
+            f"{evaluate} run --output_dir {run_dir}/adapter --adapter {shlex.quote(adapter)} {shlex.join(shared)} && "
+            f"{evaluate} compare {run_dir}/base {run_dir}/adapter > {run_dir}/compare.json && cat {run_dir}/compare.json"
         )
     if step == "whitecircle":
         prefix = f"{OUTPUTS}/whitecircle/{name}"

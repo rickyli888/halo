@@ -69,5 +69,17 @@ def test_the_white_circle_job_passes_its_key_and_scores_each_unscored_chunk():
     assert hf_jobs.FLAVORS["whitecircle"].startswith("cpu")
 
 
+def test_the_pair_job_runs_base_then_adapter_on_the_same_arguments_and_compares():
+    command = hf_jobs.step_command("pair", "v1", ["--seeds", "0", "1", "--adapter", "/outputs/grpo/v1-run"])
+    assert "run --output_dir /outputs/eval/v1/base --seeds 0 1 && " in command
+    assert "run --output_dir /outputs/eval/v1/adapter --adapter /outputs/grpo/v1-run --seeds 0 1 && " in command
+    assert "compare /outputs/eval/v1/base /outputs/eval/v1/adapter > /outputs/eval/v1/compare.json" in command
+
+
+def test_the_pair_job_refuses_to_run_without_an_adapter():
+    with pytest.raises(SystemExit, match="--adapter"):
+        hf_jobs.step_command("pair", "v1", ["--seeds", "0"])
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
