@@ -60,13 +60,15 @@ _compiled_block_mask = torch.compile(create_block_mask, dynamic=True)
 
 
 class _WarmupCall(NamedTuple):
-    """What the compiled kernel's guards key on."""
+    """What the compiled kernels' guards and launch configs key on: the window picks the flash kernel's backward
+    tiles."""
 
     heads: int
     kv_heads: int
     head_dim: int
     extent: int
     scaling: float
+    window: int | None
 
 
 def _first_keys(position_ids: torch.Tensor, window: int | None, batch: int, length: int) -> torch.Tensor:
@@ -79,9 +81,13 @@ def _first_keys(position_ids: torch.Tensor, window: int | None, batch: int, leng
     return first
 
 
-def uses_relative_flash(query: torch.Tensor, key: torch.Tensor, value: torch.Tensor) -> bool:
+def uses_relative_flash(
+    query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, position_bias: torch.Tensor
+) -> bool:
     """Read per call, so a test or an A/B toggles without reinstalling."""
-    return env_flag("HALO_INKLING2_RELATIVE_FLASH", True) and supports_relative_flash_attention(query, key, value)
+    return env_flag("HALO_INKLING2_RELATIVE_FLASH", True) and supports_relative_flash_attention(
+        query, key, value, position_bias
+    )
 
 
 def _row_bounds(
@@ -229,7 +235,7 @@ def inkling2_relative_flex_attention(
         position_ids = torch.arange(length, device=query.device).unsqueeze(0)
     if attention_mask is not None and attention_mask.dim() != 2:
         raise ValueError(f"{INKLING2_RELATIVE_FLEX} takes a 2D padding mask, got shape {tuple(attention_mask.shape)}.")
-    if uses_relative_flash(query, key, value):
+    if uses_relative_flash(query, key, value, position_bias):
         bounds = _row_bounds(position_ids, attention_mask, sliding_window, batch, length)
         out = relative_flash_attention(
             query, key, value, position_bias, sinks.squeeze(-1), bounds, scaling, banded=sliding_window is not None
@@ -295,6 +301,7 @@ def _warmup_calls(model: torch.nn.Module) -> set[_WarmupCall]:
             module.head_dim,
             module.rel_extent,
             module.scaling,
+            module.sliding_window,
         )
         for module in model.modules()
         if isinstance(module, _ATTENTION_CLASSES) and module.config._attn_implementation == INKLING2_RELATIVE_FLEX
@@ -332,7 +339,7 @@ def warm_inkling2_relative_flex_kernels(
                     (call.heads, 1),
                 )
             )
-            if records_grad and uses_relative_flash(query, key, value):
+            if records_grad and uses_relative_flash(query, key, value, position_bias):
                 flash_calls += 1
             out, _ = inkling2_relative_flex_attention(
                 None,
@@ -341,6 +348,7 @@ def warm_inkling2_relative_flex_kernels(
                 value,
                 None,
                 call.scaling,
+                sliding_window=call.window,
                 position_bias=position_bias,
                 sinks=sinks,
                 position_ids=position_ids,

@@ -23,6 +23,8 @@ _NO_SCORE = tl.constexpr(-1.0e30)
 # and keeps their tiles' alignment known.
 _INPUT_RUNTIME_ARGUMENTS = ["seq", "stride_bb"]
 _ROW_BLOCK = 64
+# CUDA's limit on a launch grid's second axis, which spans batch rows times heads.
+_MAX_GRID_ROWS = 65535
 
 
 class LaunchConfig(NamedTuple):
@@ -51,18 +53,26 @@ def launch_config(device: torch.device, banded: bool) -> LaunchConfig:
     return LAUNCH_CONFIGS[torch.cuda.get_device_capability(device)[0], banded]
 
 
-def supports_relative_flash_attention(query: torch.Tensor, key: torch.Tensor, value: torch.Tensor) -> bool:
+def is_tuned_device(device: torch.device) -> bool:
+    return device.type == "cuda" and (torch.cuda.get_device_capability(device)[0], False) in LAUNCH_CONFIGS
+
+
+def supports_relative_flash_attention(
+    query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, position_bias: torch.Tensor
+) -> bool:
     """Self-attention on a GPU the tiles are tuned for, in 16 bits at a head width they take, query heads in whole
-    groups over the K/V heads."""
+    groups over the K/V heads; unit stride on the last axis of the query, keys, values and relative logits, which the
+    tiles read as rows; and batch rows times heads within the launch grid's second axis."""
     return (
-        query.is_cuda
-        and (torch.cuda.get_device_capability(query.device)[0], False) in LAUNCH_CONFIGS
+        is_tuned_device(query.device)
         and query.dtype in SUPPORTED_DTYPES
         and key.dtype == value.dtype == query.dtype
         and query.shape[-1] in SUPPORTED_HEAD_DIMS
         and key.shape[-1] == value.shape[-1] == query.shape[-1]
         and key.shape[1] == value.shape[1]
         and query.shape[1] % key.shape[1] == 0
+        and all(tensor.stride(-1) == 1 for tensor in (query, key, value, position_bias))
+        and query.shape[0] * query.shape[1] <= _MAX_GRID_ROWS
     )
 
 

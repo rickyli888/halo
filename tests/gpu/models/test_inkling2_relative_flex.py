@@ -4,8 +4,11 @@ batch whose rows outrun the sliding window and the relative extent and one of wh
 tokens; a packed row of three documents scores each document as that document alone, in its logits and its gradients;
 the tiny Inkling-2-Mini, whose looped layers run three times, does both at 48 tokens;
 one Inkling-2-Small attention call at 8,192 tokens runs forward and backward faster and in less memory than eager on
-FlexAttention and faster still on the relative flash kernel; and at 2,048 tokens both kernels' bf16 output and gradients
-are no further from the fp64 eager attention's than the bf16 eager attention's."""
+FlexAttention and faster still on the relative flash kernel; at 2,048 tokens both kernels' bf16 output and gradients
+are no further from the fp64 eager attention's than the bf16 eager attention's; at Inkling-2-Mini's shape, on a batch
+holding a packed row (with a one-token document) and right- and left-padded rows, full and windowed, the flash kernel's
+bf16 output and gradients are as close to fp64 as FlexAttention's; and a tiny bf16 Inkling-2-Mini warmed at load
+compiles no flash binary on its first rows."""
 
 import os
 import time
@@ -14,10 +17,12 @@ from unittest import mock
 import torch
 import transformers.models.inkling2.modeling_inkling2 as inkling2_modeling
 
+from halo.kernels import relative_flash_attention as flash
 from halo.models.attention.inkling2_relative_flex import (
     INKLING2_RELATIVE_FLEX,
     inkling2_relative_flex_attention,
     register_inkling2_relative_flex,
+    warm_inkling2_relative_flex_kernels,
 )
 from halo.models.families.inkling2 import apply_inkling2_patches
 from tests.common.harness import gpu_test_main, record_check
@@ -31,6 +36,9 @@ LENGTH = 48
 # Past FlexAttention's 128-token tile, where a row's block mask has partial, full and empty blocks.
 SEVERAL_TILES = 300
 DOCUMENTS = (20, 33, 11)
+# Past the window and the relative extent, over several flash tiles; a packed row holds a one-token document.
+MINI_LENGTH = 2304
+MINI_DOCUMENTS = (700, 1, 1100, 503)
 TOLERANCE = 2e-4
 
 
@@ -247,6 +255,132 @@ def check_bf16_against_fp64() -> None:
         )
 
 
+class _MiniLayer(torch.nn.Module):
+    num_key_value_groups = 3
+    training = True
+
+
+def _mini_batch() -> tuple[torch.Tensor, torch.Tensor]:
+    """Three rows of ``MINI_LENGTH`` tokens: four packed documents (one of a single token), a right-padded row and a
+    left-padded one whose positions start at its first real token. Returns ``position_ids`` and the padding mask."""
+    positions = torch.arange(MINI_LENGTH, device=DEV).repeat(3, 1)
+    positions[0] = torch.cat([torch.arange(n, device=DEV) for n in MINI_DOCUMENTS])
+    mask = torch.ones(3, MINI_LENGTH, dtype=torch.long, device=DEV)
+    mask[1, MINI_LENGTH - 300 :] = 0
+    mask[2, :300] = 0
+    positions[2] = (mask[2].cumsum(0) - 1).clamp(min=0)
+    return positions, mask
+
+
+def _dense_reach(positions: torch.Tensor, mask: torch.Tensor, window: int | None) -> torch.Tensor:
+    """``[B, 1, S, S]`` additive mask: a query reaches the valid keys of its document up to itself, within the
+    window."""
+    index = torch.arange(positions.shape[1], device=DEV)
+    starts = torch.where(positions == 0, index, 0).cummax(dim=-1).values
+    distance = index[:, None] - index[None, :]
+    reach = (distance >= 0) & (index[None, None, :] >= starts[:, :, None]) & mask.bool()[:, None, :]
+    if window is not None:
+        reach &= distance < window
+    zeros = torch.zeros(reach.shape, dtype=torch.float64, device=DEV)
+    return zeros.masked_fill(~reach, float("-inf"))[:, None]
+
+
+def check_mini_batch_against_fp64(window: int | None) -> None:
+    """Inkling-2-Mini's attention shape (24 query and 8 KV heads of 128, relative extent 1024), bf16 inputs from
+    projection-layout leaves; the loss weights only real query rows."""
+    heads, kv_heads, head_dim, extent = 24, 8, 128, 1024
+    positions, mask = _mini_batch()
+    generator = torch.Generator(device=DEV).manual_seed(5)
+    widths = {
+        "query": (heads, head_dim),
+        "key": (kv_heads, head_dim),
+        "value": (kv_heads, head_dim),
+        "relative": (heads, extent),
+        "sinks": (heads, 1),
+    }
+    states = {
+        name: torch.randn(3, MINI_LENGTH, *shape, device=DEV, dtype=torch.float64, generator=generator)
+        .bfloat16()
+        .double()
+        for name, shape in widths.items()
+    }
+    grad = torch.randn(3, MINI_LENGTH, heads, head_dim, device=DEV, dtype=torch.float64, generator=generator)
+    grad = grad * mask[:, :, None, None]
+    reach = _dense_reach(positions, mask, window)
+
+    def eager(query, key, value, relative, sinks):
+        index = torch.arange(MINI_LENGTH, device=DEV)
+        distance = index[:, None] - index[None, :]
+        gathered = relative.gather(-1, distance.clamp(0, extent - 1)[None, None].expand(3, heads, -1, -1))
+        bias = gathered.masked_fill((distance < 0) | (distance >= extent), 0.0)
+        out, _ = inkling2_modeling.eager_attention_forward(
+            _MiniLayer(), query, key, value, reach, scaling=head_dim**-0.5, position_bias=bias, sinks=sinks
+        )
+        return out
+
+    def toolkit(flash_on: bool):
+        def attention(query, key, value, relative, sinks):
+            with mock.patch.dict(os.environ, {"HALO_INKLING2_RELATIVE_FLASH": str(int(flash_on))}):
+                out, _ = inkling2_relative_flex_attention(
+                    _MiniLayer(), query, key, value, mask, scaling=head_dim**-0.5, sliding_window=window,
+                    position_bias=relative, sinks=sinks, position_ids=positions,
+                )  # fmt: skip
+            return out
+
+        return attention
+
+    def output_and_gradients(attention, dtype: torch.dtype) -> dict[str, torch.Tensor]:
+        leaves = {name: state.detach().to(dtype).requires_grad_() for name, state in states.items()}
+        views = {name: leaf.transpose(1, 2) for name, leaf in leaves.items()}
+        out = attention(**views)
+        (out.double() * grad).sum().backward()
+        real = mask.bool()[:, :, None, None]
+        return {"output": (out.detach().double() * real), **{n: leaf.grad.double() for n, leaf in leaves.items()}}
+
+    reference = output_and_gradients(eager, torch.float64)
+    errors = {}
+    for label, flash_on in (("flex", False), ("flash", True)):
+        values = output_and_gradients(toolkit(flash_on), torch.bfloat16)
+        errors[label] = {
+            name: ((values[name] - reference[name]).norm() / reference[name].norm()).item() for name in reference
+        }
+        del values
+    for name in errors["flash"]:
+        log(f"  window {window}, {name}: flash {errors['flash'][name]:.2e}, flex {errors['flex'][name]:.2e}")
+    for name, error in errors["flash"].items():
+        assert error <= 1.2 * errors["flex"][name], (
+            f"flash {name} is further from fp64 than FlexAttention's: {error:.2e} against {errors['flex'][name]:.2e}"
+        )
+
+
+def _compiled_binaries() -> int:
+    kernels = (flash._forward_kernel, flash._delta_kernel, flash._key_values_kernel, flash._query_kernel)
+    return sum(len(caches[0]) for kernel in kernels for caches in kernel.device_caches.values())
+
+
+def check_warmup_covers_every_layer() -> None:
+    """A tiny bf16 Inkling-2-Mini, whose sliding and full layers share heads, widths and relative extent and differ in
+    the window that picks the backward's tiles: after the warm-up, a packed row, a padded batch and a scoring pass
+    compile no flash binary."""
+    model = _model("inkling2_loop_text").bfloat16()
+    _use(model, INKLING2_RELATIVE_FLEX)
+    warm_inkling2_relative_flex_kernels(model, dtype=torch.bfloat16)
+    warmed = _compiled_binaries()
+    generator = torch.Generator(device=DEV).manual_seed(6)
+    position_ids = torch.cat([torch.arange(n, device=DEV) for n in DOCUMENTS]).unsqueeze(0)
+    input_ids = torch.randint(3, model.config.vocab_size, (1, sum(DOCUMENTS)), device=DEV, generator=generator)
+    _forward_backward(model, input_ids, position_ids=position_ids)
+    input_ids = torch.randint(3, model.config.vocab_size, (3, LENGTH + 5), device=DEV, generator=generator)
+    attention_mask = torch.ones_like(input_ids)
+    attention_mask[1, -9:] = 0
+    _forward_backward(model, input_ids, attention_mask=attention_mask)
+    with torch.no_grad():
+        model(input_ids=input_ids[:, :LENGTH], use_cache=False)
+    log(f"  flash binaries: {warmed} after the warm-up, {_compiled_binaries()} after the first rows")
+    assert warmed > 0, "premise: the warm-up compiles the flash kernels"
+    assert _compiled_binaries() == warmed, "the first rows compiled a flash binary the warm-up did not"
+
+
 @gpu_test_main(exact_world_size=1, prefix="inkling2_relative_flex", partial_state=False)
 def run(ctx) -> dict:
     apply_inkling2_patches()
@@ -261,6 +395,9 @@ def run(ctx) -> dict:
     )
     record_check(checks, "speed_and_memory", check_speed_and_memory)
     record_check(checks, "bf16_against_fp64", check_bf16_against_fp64)
+    record_check(checks, "mini_batch_against_fp64", lambda: check_mini_batch_against_fp64(None))
+    record_check(checks, "mini_windowed_batch_against_fp64", lambda: check_mini_batch_against_fp64(1024))
+    record_check(checks, "warmup_covers_every_layer", check_warmup_covers_every_layer)
     return {"checks": checks}
 
 

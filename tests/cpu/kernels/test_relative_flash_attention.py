@@ -1,12 +1,14 @@
 #!/usr/bin/env python
 """The relative flash attention (``halo/kernels/relative_flash_attention.py``) under Triton's interpreter in a fresh
 process: its output and every gradient against an fp64 dense reference on packed, windowed and padded rows at small
-tiles, and a tiny Inkling 2's first rows launching only the binaries its warm-up compiled."""
+tiles, tight enough that a reference off by one distance or without the sink fails; a tiny Inkling 2's first rows
+launching only the binaries its warm-up compiled; and the layouts the kernel refuses, which FlexAttention takes."""
 
 import pytest
 import torch
 
 from halo.kernels import relative_flash_attention as flash
+from halo.models.attention.inkling2_relative_flex import uses_relative_flash
 from tests.common.repo import probe_findings
 
 _MARKER = "RELATIVE_FLASH_FINDINGS:"
@@ -19,7 +21,11 @@ print({_MARKER!r} + "|".join({{check}}()))
 _HEADS, _KV_HEADS, _HEAD_DIM = 4, 2, 32
 # 40 tokens over 16-token tiles leave a tail tile; an extent of 12 leaves key tiles past every query's reach.
 _LENGTH, _EXTENT = 40, 12
-_SMALL_TILES = flash.LaunchConfig(16, 16, 16, 16, 16, 16, warps=4, stages=1)
+# Per banded call, so a warm-up that skips one kind of layer launches a binary of the other's tiles.
+_SMALL_TILES = {
+    False: flash.LaunchConfig(16, 16, 16, 32, 32, 16, warps=4, stages=1),
+    True: flash.LaunchConfig(16, 16, 16, 16, 16, 16, warps=4, stages=1),
+}
 _TOLERANCE = 2e-2
 # Per case: each row's document lengths, the sliding window, and whether the second row is left-padded.
 _CASES = {
@@ -30,7 +36,9 @@ _CASES = {
 
 
 def _use_small_tiles() -> None:
-    flash.launch_config = lambda device, banded: _SMALL_TILES
+    flash.launch_config = lambda device, banded: _SMALL_TILES[banded]
+    # The interpreter runs the kernels on CPU tensors, which the device predicate refuses.
+    flash.is_tuned_device = lambda device: True
 
 
 def _first_keys(packings: list[list[int]], window: int | None) -> torch.Tensor:
@@ -61,24 +69,28 @@ def _views(leaves: list[torch.Tensor]) -> list[torch.Tensor]:
     return [*states, sinks.squeeze(-1)]
 
 
-def _reference(query, key, value, bias, sinks, first, valid, scale):
-    """The eager form: dense biased scores, out-of-reach keys at -inf, the sink as a zero-value column."""
+def _reference(query, key, value, bias, sinks, first, valid, scale, *, shift: int = 0, with_sink: bool = True):
+    """The eager form: dense biased scores, out-of-reach keys at -inf, the sink as a zero-value column. ``shift`` reads
+    each score's relative logit that many distances on, and ``with_sink=False`` drops the sink: the broken forms."""
     group = query.shape[1] // key.shape[1]
     key, value = (t.double().repeat_interleave(group, 1) for t in (key, value))
     index = torch.arange(_LENGTH)
     distance = index[:, None] - index[None, :]
-    relative = bias.double().gather(-1, distance.clamp(0, _EXTENT - 1).expand(*bias.shape[:2], -1, -1))
+    read = distance + shift
+    relative = bias.double().gather(-1, read.clamp(0, _EXTENT - 1).expand(*bias.shape[:2], -1, -1))
     scores = query.double() @ key.transpose(-1, -2) * scale
-    scores = scores + torch.where((distance >= 0) & (distance < _EXTENT), relative, 0.0)
+    scores = scores + torch.where((read >= 0) & (read < _EXTENT), relative, 0.0)
     reach = (distance >= 0) & (index[None, None, :] >= first[:, :, None].long()) & valid[:, None, :].bool()
     scores = scores.masked_fill(~reach[:, None], float("-inf"))
+    if not with_sink:
+        return (scores.softmax(-1).nan_to_num() @ value).transpose(1, 2)
     probs = torch.cat([scores, sinks.double()[..., None]], -1).softmax(-1)[..., :-1]
     return (probs @ value).transpose(1, 2)
 
 
-def numerics_findings() -> list[str]:
-    """Output and the query, key, value, relative-logit and sink gradients of every case against fp64, each within
-    ``_TOLERANCE`` relative error."""
+def numerics_findings(**broken) -> list[str]:
+    """Output and the query, key, value, relative-logit and sink gradients of every case against fp64 (in a broken
+    form under ``broken``), each within ``_TOLERANCE`` relative error."""
     _use_small_tiles()
     scale = _HEAD_DIM**-0.5
     findings = []
@@ -89,9 +101,11 @@ def numerics_findings() -> list[str]:
         if left_padded:
             valid[1, :7] = 0
         bounds = flash.build_row_bounds(first, valid)
-        expected = _reference(*_views(leaves), first, valid, scale)
+        expected = _reference(*_views(leaves), first, valid, scale, **broken)
         expected.backward(grad.double())
-        expected_grads = [leaf.grad.double() for leaf in leaves]
+        # Without the sink, the reference leaves the sinks no gradient.
+        expected_grads = [torch.zeros_like(leaf) if leaf.grad is None else leaf.grad for leaf in leaves]
+        expected_grads = [grad.double() for grad in expected_grads]
         for leaf in leaves:
             leaf.grad = None
         out = flash.relative_flash_attention(*_views(leaves), bounds, scale, banded=window is not None)
@@ -99,9 +113,18 @@ def numerics_findings() -> list[str]:
         names = ("out", "dq", "dk", "dv", "d_bias", "d_sinks")
         actuals = (out, *(leaf.grad for leaf in leaves))
         for name, actual, reference in zip(names, actuals, (expected, *expected_grads), strict=True):
-            error = ((actual.double() - reference).norm() / reference.norm()).item()
+            error = ((actual.double() - reference).norm() / reference.norm().clamp(min=1e-12)).item()
             if not error <= _TOLERANCE:
                 findings.append(f"{case} {name}: relative error {error:.3g} over {_TOLERANCE}")
+    return findings
+
+
+def broken_reference_findings() -> list[str]:
+    """A finding per broken reference the kernel still matches."""
+    findings = []
+    for broken in ({"shift": 1}, {"shift": -1}, {"with_sink": False}):
+        if not numerics_findings(**broken):
+            findings.append(f"the kernel matches the broken reference {broken}")
     return findings
 
 
@@ -117,8 +140,6 @@ def launch_key_findings() -> list[str]:
     _use_small_tiles()
     apply_inkling2_patches()
     inkling2_relative_flex.register_inkling2_relative_flex()
-    # The interpreter runs the kernels on CPU tensors, which the CUDA predicate refuses.
-    inkling2_relative_flex.supports_relative_flash_attention = lambda query, key, value: query.dtype == torch.float16
     kernels = (flash._forward_kernel, flash._delta_kernel, flash._key_values_kernel, flash._query_kernel)
     findings = []
     for family in ("inkling2_text", "inkling2_loop_text"):
@@ -153,9 +174,38 @@ def launch_key_findings() -> list[str]:
     return sorted(set(findings))
 
 
-@pytest.mark.parametrize("check", ("numerics_findings", "launch_key_findings"))
+@pytest.mark.parametrize("check", ("numerics_findings", "broken_reference_findings", "launch_key_findings"))
 def test_interpreted_attention(check):
     assert probe_findings(_PROBE.format(check=check), _MARKER) == []
+
+
+def _projected(batch: int, heads: int, width: int) -> torch.Tensor:
+    """``[batch, heads, 8, width]`` fp16 in the layout the layers' projections emit, on the meta device."""
+    return torch.empty(batch, 8, heads, width, dtype=torch.float16, device="meta").transpose(1, 2)
+
+
+def _strided_last_axis(tensor: torch.Tensor) -> torch.Tensor:
+    return tensor.transpose(-1, -2).contiguous().transpose(-1, -2)
+
+
+@pytest.mark.parametrize(
+    ("case", "served"),
+    [("projections", True), ("query", False), ("key", False), ("value", False), ("relative", False), ("grid", False)],
+)
+def test_the_kernel_refuses_layouts_its_tiles_do_not_read(monkeypatch, case, served):
+    """A refused call runs FlexAttention: a last axis of non-unit stride, or more batch rows times heads than the
+    launch grid's second axis holds."""
+    monkeypatch.setattr(flash, "is_tuned_device", lambda device: True)
+    batch = 65535 // _HEADS + 1 if case == "grid" else 2
+    tensors = {
+        "query": _projected(batch, _HEADS, _HEAD_DIM),
+        "key": _projected(batch, _KV_HEADS, _HEAD_DIM),
+        "value": _projected(batch, _KV_HEADS, _HEAD_DIM),
+        "relative": _projected(batch, _HEADS, _EXTENT),
+    }
+    if case in tensors:
+        tensors[case] = _strided_last_axis(tensors[case])
+    assert uses_relative_flash(*tensors.values()) is served
 
 
 if __name__ == "__main__":
