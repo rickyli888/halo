@@ -199,10 +199,10 @@ def build_tasks(documents: Sequence[Mapping[str, object]], *, split: str, per_do
 
 
 def assistant_turn(answer: str, reasoning: str | None = None) -> dict[str, str]:
-    """An assistant turn holding ``answer``, and ``reasoning`` under the ``reasoning`` key Halo passes to the chat
-    template when given."""
+    """An assistant turn holding ``answer``, and ``reasoning`` when given under ``reasoning_content``, the key Inkling
+    2's chat template renders as a thinking message before the answer."""
     turn = {"role": "assistant", "content": answer}
-    return turn | {"reasoning": reasoning} if reasoning else turn
+    return turn | {"reasoning_content": reasoning} if reasoning else turn
 
 
 def sft_row(

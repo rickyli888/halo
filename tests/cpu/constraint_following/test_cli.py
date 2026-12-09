@@ -118,7 +118,7 @@ def test_sft_shortest_takes_the_shortest_passing_answer_at_the_sampled_effort_wi
     cli.main([*argv, "--reasoning_effort", "low", "--with_reasoning"])
     (row,) = cli.read_jsonl(out)
     assert (row["prompt"][-1], row["reasoning_effort"]) == (
-        {"role": "assistant", "content": "the budget passed.", "reasoning": "short"},
+        {"role": "assistant", "content": "the budget passed.", "reasoning_content": "short"},
         "low",
     )
 
