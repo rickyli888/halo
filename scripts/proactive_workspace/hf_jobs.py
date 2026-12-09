@@ -81,14 +81,27 @@ def build_command(step: str, eval_args: Sequence[str]) -> str:
             "--out $OUT/eval.json --transcripts 2>&1 | tee $OUT/eval.log"
         )
     if step == "train":
+        # The run writes to local disk; EXPORT_MODEL=1 copies the merged model (the output root's files) and the
+        # final checkpoint's adapter to the bucket, where the vllm step serves it from.
         return PREAMBLE + (
-            f"python {SELF_DISTILL_SCRIPT} {eval_args} --output_dir=$OUT/checkpoint 2>&1 | tee $OUT/train.log"
+            f"python {SELF_DISTILL_SCRIPT} {eval_args} --output_dir=$D/checkpoint 2>&1 | tee $OUT/train.log; "
+            'if [ "${EXPORT_MODEL:-0}" = 1 ]; then mkdir -p $OUT/model && '
+            "find $D/checkpoint -maxdepth 1 -type f -exec cp {} $OUT/model/ \\; && "
+            "for a in $D/checkpoint/checkpoint-*/resume_adapter; do [ -d $a ] && cp -r $a $OUT/adapter; done; "
+            "ls -la $OUT/model; fi"
         )
     raise ValueError(f"unknown step {step!r}; pick one of {', '.join(FLAVORS)}")
 
 
 def build_job(
-    step: str, *, bucket: str, run: str, timeout: str, checkout: Path, eval_args: Sequence[str]
+    step: str,
+    *,
+    bucket: str,
+    run: str,
+    timeout: str,
+    checkout: Path,
+    eval_args: Sequence[str],
+    env: Sequence[str] = (),
 ) -> list[str]:
     """The ``hf jobs run`` argv of one step."""
     return [
@@ -101,6 +114,7 @@ def build_job(
         "-e", f"PYTHONPATH={CHECKOUT}",
         "-e", "PYTHONUNBUFFERED=1",
         "-e", "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True",
+        *(flag for pair in env for flag in ("-e", pair)),
         "-v", f"{checkout}:{CHECKOUT}:ro",
         "-v", f"hf://buckets/{bucket}:{OUTPUTS}",
         IMAGES[step],
@@ -130,6 +144,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--bucket", required=True, help="<namespace>/<bucket> for the outputs")
     parser.add_argument("--run", required=True, help="the output folder's name under ft-gpt-oss/")
     parser.add_argument("--timeout", required=True, help="the job's cap, a bound on its bill, e.g. 20m")
+    parser.add_argument("--env", action="append", default=[], help="KEY=VALUE for the job, repeatable")
     parser.add_argument("--preview", action="store_true", help="print the resolved job, submit nothing")
     args, rest = parser.parse_known_args(argv)
     eval_args = rest[1:] if rest[:1] == ["--"] else rest
@@ -139,7 +154,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         stage_checkout(Path(staged))
         argv_job = build_job(
             args.step, bucket=args.bucket, run=args.run, timeout=args.timeout, checkout=Path(staged),
-            eval_args=eval_args,
+            eval_args=eval_args, env=args.env,
         )  # fmt: skip
         argv_job.insert(3, "--dry-run" if args.preview else "--detach")
         print("$ " + shlex.join(argv_job[:-1]) + " '<command>'", file=sys.stderr, flush=True)
