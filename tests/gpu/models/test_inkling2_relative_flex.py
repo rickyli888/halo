@@ -7,8 +7,9 @@ one Inkling-2-Small attention call at 8,192 tokens runs forward and backward fas
 FlexAttention and faster still on the relative flash kernel; at 2,048 tokens both kernels' bf16 output and gradients
 are no further from the fp64 eager attention's than the bf16 eager attention's; at Inkling-2-Mini's shape, on a batch
 holding a packed row (with a one-token document) and right- and left-padded rows, full and windowed, the flash kernel's
-bf16 output and gradients are as close to fp64 as FlexAttention's; and a tiny bf16 Inkling-2-Mini warmed at load
-compiles no flash binary on its first rows."""
+bf16 output and gradients are as close to fp64 as FlexAttention's; a full layer of unpacked rows, its far field on FA4,
+is as close to fp64 as the relative flash kernel alone, repeats bit for bit and replays from a CUDA graph; and a tiny
+bf16 Inkling-2-Mini warmed at load compiles no flash binary on its first rows."""
 
 import os
 import time
@@ -18,6 +19,7 @@ import torch
 import transformers.models.inkling2.modeling_inkling2 as inkling2_modeling
 
 from halo.kernels import relative_flash_attention as flash
+from halo.models.attention import inkling2_relative_flex as relative_flex
 from halo.models.attention.inkling2_relative_flex import (
     INKLING2_RELATIVE_FLEX,
     inkling2_relative_flex_attention,
@@ -39,6 +41,8 @@ DOCUMENTS = (20, 33, 11)
 # Past the window and the relative extent, over several flash tiles; a packed row holds a one-token document.
 MINI_LENGTH = 2304
 MINI_DOCUMENTS = (700, 1, 1100, 503)
+# Past the relative extent by more than a tile and off the tile edge, so the far field holds full and partial tiles.
+FAR_FIELD_LENGTH = 2600
 TOLERANCE = 2e-4
 
 
@@ -353,6 +357,111 @@ def check_mini_batch_against_fp64(window: int | None) -> None:
         )
 
 
+def _far_field_states(batch: int, length: int, seed: int) -> dict[str, torch.Tensor]:
+    """Mini's attention shapes in the projections' ``[B, S, H, W]`` layout, bf16-representable fp64."""
+    generator = torch.Generator(device=DEV).manual_seed(seed)
+    widths = {"query": (24, 128), "key": (8, 128), "value": (8, 128), "relative": (24, 1024), "sinks": (24, 1)}
+    return {
+        name: torch.randn(batch, length, *shape, device=DEV, dtype=torch.float64, generator=generator)
+        .bfloat16()
+        .double()
+        for name, shape in widths.items()
+    }
+
+
+def _full_layer_call(far_field: bool):
+    """A full layer's call on rows that each hold one document, with or without the far field on FA4."""
+
+    def attention(query, key, value, relative, sinks):
+        with mock.patch.dict(os.environ, {"HALO_INKLING2_FAR_FIELD_FLASH": str(int(far_field))}):
+            out, _ = inkling2_relative_flex_attention(
+                _MiniLayer(), query, key, value, None, scaling=128**-0.5, position_bias=relative, sinks=sinks
+            )
+        return out
+
+    return attention
+
+
+def _outputs_and_grads(attention, states, grad, dtype: torch.dtype) -> dict[str, torch.Tensor]:
+    leaves = {name: state.detach().to(dtype).requires_grad_() for name, state in states.items()}
+    out = attention(**{name: leaf.transpose(1, 2) for name, leaf in leaves.items()})
+    (out.double() * grad).sum().backward()
+    return {"output": out.detach().double(), **{name: leaf.grad.double() for name, leaf in leaves.items()}}
+
+
+def check_far_field_split_against_fp64() -> None:
+    """Two unpacked rows past the relative extent at Mini's shape, full attention: the split runs, and its bf16 output
+    and gradients (the relative logits' and the sinks' among them) are as close to fp64 eager as the relative flash
+    kernel's over the whole row, and a second backward repeats the first bit for bit."""
+    batch, length, extent = 2, FAR_FIELD_LENGTH, 1024
+    states = _far_field_states(batch, length, seed=7)
+    grad = torch.randn(batch, length, 24, 128, device=DEV, dtype=torch.float64,
+                       generator=torch.Generator(device=DEV).manual_seed(8))  # fmt: skip
+
+    def eager(query, key, value, relative, sinks):
+        index = torch.arange(length, device=DEV)
+        distance = index[:, None] - index[None, :]
+        gathered = relative.gather(-1, distance.clamp(0, extent - 1)[None, None].expand(batch, 24, -1, -1))
+        bias = gathered.masked_fill((distance < 0) | (distance >= extent), 0.0)
+        causal = torch.zeros(length, length, device=DEV, dtype=query.dtype).masked_fill(distance < 0, float("-inf"))
+        out, _ = inkling2_modeling.eager_attention_forward(
+            _MiniLayer(), query, key, value, causal[None, None], scaling=128**-0.5, position_bias=bias, sinks=sinks
+        )
+        return out
+
+    reference = _outputs_and_grads(eager, states, grad, torch.float64)
+    split = relative_flex.split_relative_flash_attention
+    with mock.patch.object(relative_flex, "split_relative_flash_attention", wraps=split) as split_calls:
+        on = _outputs_and_grads(_full_layer_call(True), states, grad, torch.bfloat16)
+        again = _outputs_and_grads(_full_layer_call(True), states, grad, torch.bfloat16)
+        off = _outputs_and_grads(_full_layer_call(False), states, grad, torch.bfloat16)
+    assert split_calls.call_count == 2, f"premise: the split runs with the switch on only, {split_calls.call_count}"
+    for name in reference:
+        error_on = ((on[name] - reference[name]).norm() / reference[name].norm()).item()
+        error_off = ((off[name] - reference[name]).norm() / reference[name].norm()).item()
+        log(f"  {name}: far field on FA4 {error_on:.2e}, relative flash alone {error_off:.2e} against fp64")
+        assert error_on <= 1.2 * error_off, (
+            f"the split's {name} is further from fp64 than the relative flash kernel's: {error_on:.2e} against "
+            f"{error_off:.2e}"
+        )
+        assert torch.equal(on[name], again[name]), f"the split's {name} differs between two identical runs"
+
+
+def check_far_field_split_replays_from_cuda_graph() -> None:
+    """A captured forward and backward of the split, replayed on new inputs, equals the eager call on them."""
+    states = _far_field_states(1, FAR_FIELD_LENGTH, seed=9)
+    leaves = {name: state.bfloat16().requires_grad_() for name, state in states.items()}
+    grad = torch.randn(1, FAR_FIELD_LENGTH, 24, 128, device=DEV, dtype=torch.bfloat16)
+    attention = _full_layer_call(True)
+
+    def step() -> list[torch.Tensor]:
+        for leaf in leaves.values():
+            leaf.grad = None
+        out = attention(**{name: leaf.transpose(1, 2) for name, leaf in leaves.items()})
+        out.backward(grad)
+        return [out.detach(), *(leaf.grad for leaf in leaves.values())]
+
+    stream = torch.cuda.Stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        step()  # compiles outside the capture
+    torch.cuda.current_stream().wait_stream(stream)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        captured = step()
+    fresh = _far_field_states(1, FAR_FIELD_LENGTH, seed=10)
+    with torch.no_grad():
+        for name, leaf in leaves.items():
+            leaf.copy_(fresh[name])
+        grad.copy_(torch.randn_like(grad))
+    graph.replay()
+    replayed = [t.clone() for t in captured]
+    eager = step()
+    for index, (a, b) in enumerate(zip(replayed, eager, strict=True)):
+        assert torch.equal(a, b), f"replayed tensor {index} differs from the eager call"
+    log("  the captured split replays the eager call bit for bit")
+
+
 def _compiled_binaries() -> int:
     kernels = (flash._forward_kernel, flash._delta_kernel, flash._key_values_kernel, flash._query_kernel)
     return sum(len(caches[0]) for kernel in kernels for caches in kernel.device_caches.values())
@@ -397,6 +506,8 @@ def run(ctx) -> dict:
     record_check(checks, "bf16_against_fp64", check_bf16_against_fp64)
     record_check(checks, "mini_batch_against_fp64", lambda: check_mini_batch_against_fp64(None))
     record_check(checks, "mini_windowed_batch_against_fp64", lambda: check_mini_batch_against_fp64(1024))
+    record_check(checks, "far_field_split_against_fp64", check_far_field_split_against_fp64)
+    record_check(checks, "far_field_split_replays_from_cuda_graph", check_far_field_split_replays_from_cuda_graph)
     record_check(checks, "warmup_covers_every_layer", check_warmup_covers_every_layer)
     return {"checks": checks}
 

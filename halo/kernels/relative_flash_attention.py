@@ -2,11 +2,14 @@
 logit at its distance (none at or past the extent), each query's softmax takes its sink logit, a zero-value column, in
 its normalizer, and a query reaches keys from its first key (document start or window edge) to itself. Every batch row
 runs in one launch, tiles the bounds put out of reach are skipped, and no ``[q_len, kv_len]`` plane is built. Every
-output element has one writer, so the gradients repeat bit for bit."""
+output element has one writer, so the gradients repeat bit for bit. A full layer whose rows each hold one document may
+run its far field, the keys at or past the extent, on FA4's causal kernel instead, merged with the band by log-sum-exp."""
 
 from __future__ import annotations
 
+import functools
 import math
+from types import ModuleType
 from typing import NamedTuple
 
 import torch
@@ -14,8 +17,15 @@ import triton
 import triton.language as tl
 from torch.autograd.function import once_differentiable
 
+from halo.kernels.jit_cache import ensure_fa4_kernel_cache_env
+
 SUPPORTED_DTYPES = (torch.bfloat16, torch.float16)
 SUPPORTED_HEAD_DIMS = (32, 64, 128)
+# The head widths FA4's SM100 kernels take that the relative flash kernel takes too.
+FAR_FIELD_HEAD_DIMS = (64, 128)
+# Rows of at most this many relative extents keep the kernel alone: at Mini's shape on one B200 the split takes 1.23 ms
+# against 1.12 at 2,048 tokens (extent 1,024) and 2.16 against 2.43 at 4,096.
+FAR_FIELD_MIN_EXTENTS = 2
 _LOG2E = tl.constexpr(math.log2(math.e))
 _NO_SCORE = tl.constexpr(-1.0e30)
 # Lengths change per micro-batch, and with them the batch strides; specialized, a length's divisibility class would
@@ -468,6 +478,47 @@ def _forward(query, key, value, position_bias, sinks, first_keys, key_valid, pad
     return out, lse
 
 
+def _backward(
+    query, key, value, position_bias, sinks, first_keys, last_queries, key_valid, padded_rows, out, lse, grad_out, scale,
+    banded,
+):  # fmt: skip
+    """The query, key, value, relative-logits and sinks gradients from the output and the base-2 log-sum-exp the
+    softmax normalized by, each in its input's layout."""
+    batch, heads, seq, head_dim = query.shape
+    kv_heads = key.shape[1]
+    config = launch_config(query.device, banded)
+    if grad_out.stride() != out.stride():
+        grad_out = torch.empty_like(out).copy_(grad_out)
+    delta = torch.empty_like(lse)
+    grad_sinks = torch.empty_like(sinks)
+    _delta_kernel[(triton.cdiv(seq, _ROW_BLOCK), batch * heads)](
+        out, grad_out, lse, sinks, delta, grad_sinks, seq, heads, *_strides(out), *_strides(sinks),
+        *_strides(grad_sinks), HEAD_DIM=head_dim, BLOCK=_ROW_BLOCK,
+    )  # fmt: skip
+    grad_query = _token_major(query, *query.shape)
+    grad_key = _token_major(key, *key.shape)
+    grad_value = _token_major(value, *value.shape)
+    # Logits out of every query's reach take no gradient, and no program writes them.
+    grad_bias = torch.zeros_like(position_bias)
+    inputs = (
+        seq, heads, heads // kv_heads, scale, scale * math.log2(math.e), position_bias.shape[-1],
+        *_strides(query), *_strides(key), *_strides(value), *_strides(position_bias), *_strides(out),
+    )  # fmt: skip
+    _key_values_kernel[(triton.cdiv(seq, config.key_values_n), batch * kv_heads)](
+        query, key, value, position_bias, first_keys, last_queries, key_valid, padded_rows, grad_out, lse, delta,
+        grad_key, grad_value, *inputs, *_strides(grad_key), *_strides(grad_value),
+        HEAD_DIM=head_dim, BLOCK_M=config.key_values_m, BLOCK_N=config.key_values_n,
+        num_warps=config.warps, num_stages=config.stages,
+    )  # fmt: skip
+    _query_kernel[(triton.cdiv(seq, config.query_m), batch * heads)](
+        query, key, value, position_bias, first_keys, key_valid, padded_rows, grad_out, lse, delta, grad_query,
+        grad_bias, *inputs, *_strides(grad_query), *_strides(grad_bias),
+        HEAD_DIM=head_dim, BLOCK_M=config.query_m, BLOCK_N=config.query_n,
+        num_warps=config.warps, num_stages=config.stages,
+    )  # fmt: skip
+    return grad_query, grad_key, grad_value, grad_bias, grad_sinks
+
+
 class _RelativeFlashAttention(torch.autograd.Function):
     @staticmethod
     def forward(
@@ -504,39 +555,11 @@ class _RelativeFlashAttention(torch.autograd.Function):
     def backward(ctx, grad_out):
         (query, key, value, position_bias, sinks, first_keys, last_queries, key_valid, padded_rows, out,
          lse) = ctx.saved_tensors  # fmt: skip
-        batch, heads, seq, head_dim = query.shape
-        kv_heads = key.shape[1]
-        config = launch_config(query.device, ctx.banded)
-        if grad_out.stride() != out.stride():
-            grad_out = torch.empty_like(out).copy_(grad_out)
-        delta = torch.empty_like(lse)
-        grad_sinks = torch.empty_like(sinks)
-        _delta_kernel[(triton.cdiv(seq, _ROW_BLOCK), batch * heads)](
-            out, grad_out, lse, sinks, delta, grad_sinks, seq, heads, *_strides(out), *_strides(sinks),
-            *_strides(grad_sinks), HEAD_DIM=head_dim, BLOCK=_ROW_BLOCK,
+        grads = _backward(
+            query, key, value, position_bias, sinks, first_keys, last_queries, key_valid, padded_rows, out, lse,
+            grad_out, ctx.scale, ctx.banded,
         )  # fmt: skip
-        grad_query = _token_major(query, *query.shape)
-        grad_key = _token_major(key, *key.shape)
-        grad_value = _token_major(value, *value.shape)
-        # Logits out of every query's reach take no gradient, and no program writes them.
-        grad_bias = torch.zeros_like(position_bias)
-        inputs = (
-            seq, heads, heads // kv_heads, ctx.scale, ctx.scale * math.log2(math.e), position_bias.shape[-1],
-            *_strides(query), *_strides(key), *_strides(value), *_strides(position_bias), *_strides(out),
-        )  # fmt: skip
-        _key_values_kernel[(triton.cdiv(seq, config.key_values_n), batch * kv_heads)](
-            query, key, value, position_bias, first_keys, last_queries, key_valid, padded_rows, grad_out, lse, delta,
-            grad_key, grad_value, *inputs, *_strides(grad_key), *_strides(grad_value),
-            HEAD_DIM=head_dim, BLOCK_M=config.key_values_m, BLOCK_N=config.key_values_n,
-            num_warps=config.warps, num_stages=config.stages,
-        )  # fmt: skip
-        _query_kernel[(triton.cdiv(seq, config.query_m), batch * heads)](
-            query, key, value, position_bias, first_keys, key_valid, padded_rows, grad_out, lse, delta, grad_query,
-            grad_bias, *inputs, *_strides(grad_query), *_strides(grad_bias),
-            HEAD_DIM=head_dim, BLOCK_M=config.query_m, BLOCK_N=config.query_n,
-            num_warps=config.warps, num_stages=config.stages,
-        )  # fmt: skip
-        return grad_query, grad_key, grad_value, grad_bias, grad_sinks, None, None, None, None, None, None, None
+        return *grads, None, None, None, None, None, None, None
 
 
 def relative_flash_attention(
@@ -556,4 +579,153 @@ def relative_flash_attention(
     and one holding them stands in for the forward kernel on the same inputs, as a checkpoint's recompute does."""
     return _RelativeFlashAttention.apply(
         query, key, value, position_bias, sinks, *bounds, scale, banded, replay
+    ).transpose(1, 2)
+
+
+# --- The far field of a full layer on FA4
+
+
+@triton.jit(do_not_specialize=["seq", "far_seq", "stride_fb", "stride_lb"])
+def _merge_kernel(
+    NEAR, NEAR_LSE, FAR, FAR_LSE, OUT, LSE, seq, far_seq, heads, extent, stride_nb, stride_nh, stride_ns, stride_fb,
+    stride_fh, stride_fs, stride_lb, stride_lh, stride_ls, stride_ob, stride_oh, stride_os,
+    HEAD_DIM: tl.constexpr, BLOCK: tl.constexpr,
+):  # fmt: skip
+    """Per query, the softmax over the band and the far field from each one's output and log-sum-exp: the band's in
+    base 2 with the sink in its normalizer, the far field's (query ``extent + i`` at row ``i``) in base e. A query
+    before ``extent`` has no far field. Writes the merged output and its base-2 log-sum-exp."""
+    batch, head = (tl.program_id(1) // heads).to(tl.int64), (tl.program_id(1) % heads).to(tl.int64)
+    rows = (tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)).to(tl.int64)
+    row_ok = rows < seq
+    far_rows = rows - extent
+    far_ok = row_ok & (far_rows >= 0)
+    dims = tl.arange(0, HEAD_DIM)
+    stats = (batch * heads + head) * seq + rows
+    near_lse = tl.load(NEAR_LSE + stats, mask=row_ok, other=0.0)
+    far_lse = tl.load(FAR_LSE + batch * stride_lb + head * stride_lh + far_rows * stride_ls, mask=far_ok,
+                      other=float("-inf")) * _LOG2E  # fmt: skip
+    top = tl.maximum(near_lse, far_lse)
+    total = top + tl.log2(tl.exp2(near_lse - top) + tl.exp2(far_lse - top))
+    near = tl.load(NEAR + batch * stride_nb + head * stride_nh + rows[:, None] * stride_ns + dims[None, :],
+                   mask=row_ok[:, None], other=0.0)  # fmt: skip
+    far = tl.load(FAR + batch * stride_fb + head * stride_fh + far_rows[:, None] * stride_fs + dims[None, :],
+                  mask=far_ok[:, None], other=0.0)  # fmt: skip
+    out = (
+        near.to(tl.float32) * tl.exp2(near_lse - total)[:, None]
+        + far.to(tl.float32) * tl.exp2(far_lse - total)[:, None]
+    )
+    tl.store(OUT + batch * stride_ob + head * stride_oh + rows[:, None] * stride_os + dims[None, :],
+             out.to(OUT.dtype.element_ty), mask=row_ok[:, None])  # fmt: skip
+    tl.store(LSE + stats, total, mask=row_ok)
+
+
+@functools.cache
+def _flash_attention_4() -> ModuleType | None:
+    """flash-attn-4's interface module, or None where it does not import."""
+    ensure_fa4_kernel_cache_env()
+    try:
+        import flash_attn.cute.interface as interface  # noqa: PLC0415 — optional, Blackwell-only dependency
+    except ImportError:
+        return None
+    return interface
+
+
+def supports_far_field(query: torch.Tensor, position_bias: torch.Tensor) -> bool:
+    """Whether a call the relative flash kernel takes is longer than ``FAR_FIELD_MIN_EXTENTS`` relative extents, at a
+    head width FA4 takes, and FA4 imports."""
+    return (
+        query.shape[2] > FAR_FIELD_MIN_EXTENTS * position_bias.shape[-1]
+        and query.shape[-1] in FAR_FIELD_HEAD_DIMS
+        and _flash_attention_4() is not None
+    )
+
+
+def _far_field(query, key, value, extent):
+    """FA4's ``[B, S, H, D]`` views of the far field: the queries from ``extent`` on, and the keys and values up to
+    ``extent`` before the last query, so query ``extent + i`` reaches keys ``0..i`` as a causal row ``i`` does."""
+    reach = query.shape[2] - extent
+    return query.transpose(1, 2)[:, extent:], key.transpose(1, 2)[:, :reach], value.transpose(1, 2)[:, :reach]
+
+
+def _split_forward(query, key, value, position_bias, sinks, first_keys, key_valid, padded_rows, scale):
+    batch, heads, seq, head_dim = query.shape
+    extent = position_bias.shape[-1]
+    near, near_lse = _forward(
+        query, key, value, position_bias, sinks, first_keys, key_valid, padded_rows, scale, banded=True
+    )
+    far, far_lse = _flash_attention_4()._flash_attn_fwd(
+        *_far_field(query, key, value, extent), softmax_scale=scale, causal=True, return_lse=True
+    )[:2]
+    out = _token_major(query, *query.shape)
+    lse = torch.empty_like(near_lse)
+    far = far.transpose(1, 2)
+    _merge_kernel[(triton.cdiv(seq, _ROW_BLOCK), batch * heads)](
+        near, near_lse, far, far_lse, out, lse, seq, seq - extent, heads, extent, *_strides(near), *_strides(far),
+        *_strides(far_lse), *_strides(out), HEAD_DIM=head_dim, BLOCK=_ROW_BLOCK,
+    )  # fmt: skip
+    return out, lse
+
+
+class _SplitRelativeFlashAttention(torch.autograd.Function):
+    @staticmethod
+    def forward(ctx, query, key, value, position_bias, sinks, first_keys, last_queries, key_valid, padded_rows, scale,
+                replay):  # fmt: skip
+        if replay:
+            out, lse = replay["out"], replay["lse"]
+        else:
+            out, lse = _split_forward(
+                query, key, value, position_bias, sinks, first_keys, key_valid, padded_rows, scale
+            )
+            if replay is not None:
+                replay.update(out=out, lse=lse)
+        ctx.save_for_backward(
+            query, key, value, position_bias, sinks, first_keys, last_queries, key_valid, padded_rows, out, lse
+        )
+        ctx.scale = scale
+        return out
+
+    @staticmethod
+    @once_differentiable
+    def backward(ctx, grad_out):
+        """Each part's backward from the merged output and log-sum-exp, which give every score its share of the
+        whole softmax and every query its ``dO . O``."""
+        (query, key, value, position_bias, sinks, first_keys, last_queries, key_valid, padded_rows, out,
+         lse) = ctx.saved_tensors  # fmt: skip
+        if grad_out.stride() != out.stride():
+            grad_out = torch.empty_like(out).copy_(grad_out)
+        grad_query, grad_key, grad_value, grad_bias, grad_sinks = _backward(
+            query, key, value, position_bias, sinks, first_keys, last_queries, key_valid, padded_rows, out, lse,
+            grad_out, ctx.scale, True,
+        )  # fmt: skip
+        extent = position_bias.shape[-1]
+        reach = query.shape[2] - extent
+        far_lse = (lse[:, :, extent:] * math.log(2)).contiguous()
+        far_query, far_key, far_value = _far_field(query, key, value, extent)
+        dq, dk, dv = _flash_attention_4()._flash_attn_bwd(
+            far_query, far_key, far_value, out.transpose(1, 2)[:, extent:], grad_out.transpose(1, 2)[:, extent:],
+            far_lse, softmax_scale=ctx.scale, causal=True, deterministic=True,
+        )[:3]  # fmt: skip
+        grad_query.transpose(1, 2)[:, extent:] += dq
+        grad_key.transpose(1, 2)[:, :reach] += dk
+        grad_value.transpose(1, 2)[:, :reach] += dv
+        return grad_query, grad_key, grad_value, grad_bias, grad_sinks, None, None, None, None, None, None
+
+
+def split_relative_flash_attention(
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    position_bias: torch.Tensor,
+    sinks: torch.Tensor,
+    near_bounds: RowBounds,
+    scale: float,
+    replay: dict | None = None,
+) -> torch.Tensor:
+    """:func:`relative_flash_attention` of a full layer whose rows each hold one unpadded document, split at the
+    relative extent: the keys within it on the relative flash kernel under ``near_bounds`` (the rows' bounds under a
+    window of the extent), those past it, which take no relative logit, on FA4's causal kernel. The sink joins the
+    band's normalizer. Takes what :func:`supports_far_field` admits; returns ``[B, S, H, D]``. The FA4 backward is
+    deterministic, so the gradients repeat bit for bit."""
+    return _SplitRelativeFlashAttention.apply(
+        query, key, value, position_bias, sinks, *near_bounds, scale, replay
     ).transpose(1, 2)
