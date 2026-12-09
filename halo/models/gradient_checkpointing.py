@@ -1,5 +1,6 @@
 """Recompute scopes shared by an activation checkpoint's two passes, and the gradient-checkpointing enable that
-installs them. A scope makes the pass count an exact recompute signal and lets a layer replay first-pass results. Also
+installs them. A scope makes the pass count an exact recompute signal and lets a layer replay first-pass results,
+within a memory budget for results kept only to save the recompute's work. Also
 the input a reentrant checkpoint needs for its layer's trainable parameters to take a gradient, and the forward
 replacement that keeps a transformers layer checkpointing."""
 
@@ -91,6 +92,21 @@ def in_backward_pass() -> bool:
 def active_recompute_scope() -> RecomputeScope | None:
     stack = _stack()
     return stack[-1] if stack else None
+
+
+def replay_slot(owner: object, name: str, nbytes: int, device: torch.device, ceiling: float) -> dict | None:
+    """The slot where a training checkpoint's first pass keeps a result of ``nbytes`` that its recompute reads back
+    instead of computing it again; None to compute it in both passes: outside such a checkpoint, off CUDA, and where
+    keeping it would lift the device's allocated memory past ``ceiling`` of its total. Call it in both passes, as the
+    slots pair by call order; the recompute gets None for a result its first pass did not keep."""
+    scope = active_recompute_scope()
+    if scope is None or not scope.grad_enabled or device.type != "cuda":
+        return None
+    slot = scope.slot(owner, name)
+    if scope.is_recompute:
+        return slot or None
+    total = torch.cuda.get_device_properties(device).total_memory
+    return slot if torch.cuda.memory_allocated(device) + nbytes <= ceiling * total else None
 
 
 def counts_toward_expert_load() -> bool:

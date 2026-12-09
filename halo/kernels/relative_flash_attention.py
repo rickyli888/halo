@@ -451,23 +451,48 @@ def build_row_bounds(first_keys: torch.Tensor, key_valid: torch.Tensor) -> RowBo
     return RowBounds(first_keys.contiguous(), last, key_valid.contiguous(), padded)
 
 
+def _forward(query, key, value, position_bias, sinks, first_keys, key_valid, padded_rows, scale, banded):
+    """The output ``[B, H, S, D]`` over a token-major buffer, and the fp32 log-sum-exp ``[B, H, S]``."""
+    batch, heads, seq, head_dim = query.shape
+    config = launch_config(query.device, banded)
+    out = _token_major(query, *query.shape)
+    lse = torch.empty(batch, heads, seq, dtype=torch.float32, device=query.device)
+    grid = (triton.cdiv(seq, config.forward_m), batch * heads)
+    _forward_kernel[grid](
+        query, key, value, position_bias, sinks, first_keys, key_valid, padded_rows, out, lse, seq, heads,
+        heads // key.shape[1], scale * math.log2(math.e), position_bias.shape[-1],
+        *_strides(query), *_strides(key), *_strides(value), *_strides(position_bias), *_strides(sinks),
+        *_strides(out), HEAD_DIM=head_dim, BLOCK_M=config.forward_m, BLOCK_N=config.forward_n,
+        num_warps=config.warps, num_stages=config.stages,
+    )  # fmt: skip
+    return out, lse
+
+
 class _RelativeFlashAttention(torch.autograd.Function):
     @staticmethod
     def forward(
-        ctx, query, key, value, position_bias, sinks, first_keys, last_queries, key_valid, padded_rows, scale, banded
+        ctx,
+        query,
+        key,
+        value,
+        position_bias,
+        sinks,
+        first_keys,
+        last_queries,
+        key_valid,
+        padded_rows,
+        scale,
+        banded,
+        replay,
     ):
-        batch, heads, seq, head_dim = query.shape
-        config = launch_config(query.device, banded)
-        out = _token_major(query, *query.shape)
-        lse = torch.empty(batch, heads, seq, dtype=torch.float32, device=query.device)
-        grid = (triton.cdiv(seq, config.forward_m), batch * heads)
-        _forward_kernel[grid](
-            query, key, value, position_bias, sinks, first_keys, key_valid, padded_rows, out, lse, seq, heads,
-            heads // key.shape[1], scale * math.log2(math.e), position_bias.shape[-1],
-            *_strides(query), *_strides(key), *_strides(value), *_strides(position_bias), *_strides(sinks),
-            *_strides(out), HEAD_DIM=head_dim, BLOCK_M=config.forward_m, BLOCK_N=config.forward_n,
-            num_warps=config.warps, num_stages=config.stages,
-        )  # fmt: skip
+        if replay:
+            out, lse = replay["out"], replay["lse"]
+        else:
+            out, lse = _forward(
+                query, key, value, position_bias, sinks, first_keys, key_valid, padded_rows, scale, banded
+            )
+            if replay is not None:
+                replay.update(out=out, lse=lse)
         ctx.save_for_backward(
             query, key, value, position_bias, sinks, first_keys, last_queries, key_valid, padded_rows, out, lse
         )
@@ -511,7 +536,7 @@ class _RelativeFlashAttention(torch.autograd.Function):
             HEAD_DIM=head_dim, BLOCK_M=config.query_m, BLOCK_N=config.query_n,
             num_warps=config.warps, num_stages=config.stages,
         )  # fmt: skip
-        return grad_query, grad_key, grad_value, grad_bias, grad_sinks, None, None, None, None, None, None
+        return grad_query, grad_key, grad_value, grad_bias, grad_sinks, None, None, None, None, None, None, None
 
 
 def relative_flash_attention(
@@ -523,10 +548,12 @@ def relative_flash_attention(
     bounds: RowBounds,
     scale: float,
     banded: bool,
+    replay: dict | None = None,
 ) -> torch.Tensor:
     """``query`` ``[B, H, S, D]``, ``key``/``value`` ``[B, H_kv, S, D]``, ``position_bias`` ``[B, H, S, extent]`` with
     unit stride on the extent, ``sinks`` ``[B, H, S]``; returns ``[B, S, H, D]``. ``banded`` (a sliding window) picks
-    the tiles. Each gradient comes back in its input's layout."""
-    return _RelativeFlashAttention.apply(query, key, value, position_bias, sinks, *bounds, scale, banded).transpose(
-        1, 2
-    )
+    the tiles. Each gradient comes back in its input's layout. An empty ``replay`` takes the output and log-sum-exp,
+    and one holding them stands in for the forward kernel on the same inputs, as a checkpoint's recompute does."""
+    return _RelativeFlashAttention.apply(
+        query, key, value, position_bias, sinks, *bounds, scale, banded, replay
+    ).transpose(1, 2)

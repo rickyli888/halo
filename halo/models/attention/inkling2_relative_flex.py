@@ -23,6 +23,7 @@ from halo.kernels.relative_flash_attention import (
     relative_flash_attention,
     supports_relative_flash_attention,
 )
+from halo.models.gradient_checkpointing import replay_slot
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,10 @@ _ATTENTION_CLASSES = (
 # Backward tiles of the 16-bit head_dim-128 kernels: the defaults, with a score_mod reading a captured tensor, exceed
 # SM100's 227 KiB of shared memory per block. fp32 inputs keep the defaults, whose fp32 accumulation these tiles drop.
 _KERNEL_OPTIONS = {"BLOCK_M1": 32, "BLOCK_N1": 64, "BLOCK_M2": 64, "BLOCK_N2": 32}
+
+# The share of the device's memory up to which a checkpointed call keeps its output for the recompute: above the
+# expert GEMMs' ceilings, as an output here costs a tenth of theirs per token and saves more of the recompute's time.
+_ATTENTION_REPLAY_CEILING = 0.6
 
 # FlexAttention's block-sparsity tile.
 _TILE = 128
@@ -88,6 +93,21 @@ def uses_relative_flash(
     return env_flag("HALO_INKLING2_RELATIVE_FLASH", True) and supports_relative_flash_attention(
         query, key, value, position_bias
     )
+
+
+def uses_inkling2_recompute_cache() -> bool:
+    """Whether a checkpointed Inkling 2 layer's first pass keeps its attention output and frozen expert GEMM outputs
+    for the recompute, within a memory ceiling each. Read per call, so a test or an A/B toggles without reinstalling."""
+    return env_flag("HALO_INKLING2_RECOMPUTE_CACHE", True)
+
+
+def _attention_replay(module: torch.nn.Module, query: torch.Tensor) -> dict | None:
+    """The replay slot of this call's output and fp32 log-sum-exp, or None to run the forward kernel in both passes."""
+    if not uses_inkling2_recompute_cache():
+        return None
+    batch, heads, length, head_dim = query.shape
+    nbytes = batch * heads * length * (head_dim * query.element_size() + 4)
+    return replay_slot(module, "relative flash", nbytes, query.device, _ATTENTION_REPLAY_CEILING)
 
 
 def _row_bounds(
@@ -238,7 +258,15 @@ def inkling2_relative_flex_attention(
     if uses_relative_flash(query, key, value, position_bias):
         bounds = _row_bounds(position_ids, attention_mask, sliding_window, batch, length)
         out = relative_flash_attention(
-            query, key, value, position_bias, sinks.squeeze(-1), bounds, scaling, banded=sliding_window is not None
+            query,
+            key,
+            value,
+            position_bias,
+            sinks.squeeze(-1),
+            bounds,
+            scaling,
+            banded=sliding_window is not None,
+            replay=_attention_replay(module, query),
         )
         return out, None
     block_masks = _row_block_masks(position_ids, attention_mask, sliding_window, batch, length)
