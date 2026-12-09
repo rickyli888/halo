@@ -124,8 +124,13 @@ length, each re-reading the whole head. The forward instead sizes each logits ch
 64 at 32,768. The head's gradient sums over the chunks in bf16, Liger's default. An fp32 sum holds a `vocab x hidden`
 fp32 buffer through the loss, 2.75 GiB on Gemma 4, and Gemma 4 EP2 at 8,192 tokens on 2x H200 runs out of memory
 allocating it; it brings the head gradient only about 2% closer to an fp32 head's at 64 chunks.
-`tests/gpu/kernels/test_fused_head_loss_chunks.py` reads the chunks off the kernel's launches at Gemma 4's head and
-holds the softcapped loss to the eager head's.
+Liger's backward then scales those gradients by the loss's own gradient, after comparing it with 1.0 on the host
+to skip the scaling, a host sync on every backward. Building the fused forward, or `fused_head_loss`, patches it
+(`patch_flce_backward`) to always scale: scaling by 1.0 is exact, so the gradients are upstream's bit for bit, and the
+backward no longer stops the host until the forward's kernels finish. Under `num_items_in_batch` the gradient is
+1/N, so upstream scaled anyway. `tests/gpu/kernels/test_fused_head_loss_chunks.py` reads the chunks off the kernel's
+launches at Gemma 4's head, holds the softcapped loss to the eager head's, and holds the patched backward's head and
+hidden-state gradients to upstream's bit for bit under `torch.cuda.set_sync_debug_mode("error")`.
 
 ### Fused loss under a multimodal wrapper
 
