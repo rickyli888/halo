@@ -93,7 +93,7 @@ def build_command(step: str, eval_args: Sequence[str]) -> str:
             f"python {SELF_DISTILL_SCRIPT} $recipe {overrides} --output_dir=$D/checkpoint 2>&1 | tee $OUT/train.log; "
             'if [ "${EXPORT_MODEL:-0}" = 1 ]; then mkdir -p $OUT/model && '
             "find $D/checkpoint -maxdepth 1 -type f -exec cp {} $OUT/model/ \\; && "
-            "for a in $D/checkpoint/checkpoint-*/resume_adapter; do [ -d $a ] && cp -r $a $OUT/adapter; done; "
+            "for a in $D/checkpoint/checkpoint-*/resume_adapter; do if [ -d $a ]; then cp -r $a $OUT/adapter; fi; done; "
             "ls -la $OUT/model; fi"
         )
     raise ValueError(f"unknown step {step!r}; pick one of {', '.join(FLAVORS)}")
