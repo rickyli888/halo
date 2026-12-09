@@ -19,6 +19,9 @@ from transformers.modeling_layers import GradientCheckpointingLayer
 
 logger = logging.getLogger(__name__)
 
+# The share of a device's memory no result kept for a recompute reaches into, for the allocator's fragmentation.
+_KEEP_MARGIN = 0.05
+
 _local = threading.local()
 
 
@@ -94,19 +97,24 @@ def active_recompute_scope() -> RecomputeScope | None:
     return stack[-1] if stack else None
 
 
-def replay_slot(owner: object, name: str, nbytes: int, device: torch.device, ceiling: float) -> dict | None:
+def fits_device_memory(device: torch.device, nbytes: int) -> bool:
+    """Whether ``nbytes`` more allocated on CUDA ``device`` stays within its total less a share for fragmentation."""
+    total = torch.cuda.get_device_properties(device).total_memory
+    return torch.cuda.memory_allocated(device) + nbytes <= (1 - _KEEP_MARGIN) * total
+
+
+def replay_slot(owner: object, name: str, nbytes: int, device: torch.device, reserve: int) -> dict | None:
     """The slot where a training checkpoint's first pass keeps a result of ``nbytes`` that its recompute reads back
     instead of computing it again; None to compute it in both passes: outside such a checkpoint, off CUDA, and where
-    keeping it would lift the device's allocated memory past ``ceiling`` of its total. Call it in both passes, as the
-    slots pair by call order; the recompute gets None for a result its first pass did not keep."""
+    keeping it would leave less than ``reserve`` bytes of the device free (:func:`fits_device_memory`). Call it in both
+    passes, as the slots pair by call order; the recompute gets None for a result its first pass did not keep."""
     scope = active_recompute_scope()
     if scope is None or not scope.grad_enabled or device.type != "cuda":
         return None
     slot = scope.slot(owner, name)
     if scope.is_recompute:
         return slot or None
-    total = torch.cuda.get_device_properties(device).total_memory
-    return slot if torch.cuda.memory_allocated(device) + nbytes <= ceiling * total else None
+    return slot if fits_device_memory(device, nbytes + reserve) else None
 
 
 def counts_toward_expert_load() -> bool:
