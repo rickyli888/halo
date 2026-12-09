@@ -5,7 +5,7 @@
 # the in-repo placeholder groups; the run points it at the scored file.
 # LoRA scores its reference live with the adapters off, so kl_beta costs a forward and no resident copy.
 # Launch:
-#   torchrun --nproc_per_node=2 scripts/training/grpo/offline.py <this config>
+#   torchrun --nproc_per_node=2 scripts/training/grpo/offline.py <this config> --report_to=none
 # agent-docs/training-methods/grpo/offline.md, agent-docs/models/gemma4.md
 
 # --- Model ---
@@ -49,7 +49,6 @@ gradient_checkpointing: true
 gradient_checkpointing_kwargs:
   use_reentrant: true   # EP requires reentrant GC (the trainer force-promotes false)
 learning_rate: 2.0e-05
-weight_decay: 0.0
 lr_scheduler_type: cosine
 warmup_steps: 10
 num_train_epochs: 1.0
@@ -60,16 +59,13 @@ max_completion_length: 512
 
 # --- Output ---
 output_dir: checkpoints/offline-grpo-gemma4-26b-a4b-ask-or-act-lora-ep2
-save_strategy: steps
 save_steps: 100
 save_total_limit: 2
 save_only_model: true
-eval_strategy: "no"
 
 # --- Logging ---
 logging_steps: 1
 logging_first_step: true
-report_to: none
 
 # --- Data ---
 dataloader_num_workers: 2
