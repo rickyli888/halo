@@ -1,0 +1,29 @@
+{
+  "batch": {
+    "flagged": false,
+    "run_id": "run-dry-run",
+    "messages": [],
+    "artifacts": [],
+    "tools": [],
+    "functions": [],
+    "agents": [],
+    "reasoning": [],
+    "resets": []
+  },
+  "result": {
+    "type": "message",
+    "status": "completed",
+    "event_id": "",
+    "internal_event_id": "evt-dry-run",
+    "flagged": false,
+    "policies": {},
+    "note": null
+  },
+  "policy_name": "Faithfulness policy",
+  "headers": {
+    "x-ratelimit-events-limit": "50",
+    "x-ratelimit-events-remaining": "49",
+    "x-ratelimit-events-reset": "1.0",
+    "x-ratelimit-events-window": "1.0"
+  }
+}

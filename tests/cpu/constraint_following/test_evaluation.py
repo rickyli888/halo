@@ -1,4 +1,4 @@
-"""Scoring: per-constraint verdicts, IFEval's four accuracies, the GRPO reward, the judge seat and the score table."""
+"""Scoring: per-constraint verdicts, IFEval's four accuracies, the GRPO reward, faithfulness and the score table."""
 
 import pytest
 
@@ -44,15 +44,13 @@ def test_missing_response_fails_every_constraint():
     assert (score.strict, score.loose, score.answered) == ((False, False), (False, False), False)
 
 
-def test_judge_scores_the_document_and_response():
-    seen = []
-
-    def judge(document, response):
-        seen.append((document, response))
-        return 0.75
-
-    score = score_response(TWO_RULES, "the budget passed.", judge)
-    assert (score.faithfulness, seen) == (0.75, [("The council approved the budget.", "the budget passed.")])
+def test_faithfulness_is_carried_into_the_summary_over_judged_answers_only():
+    scores = [
+        score_response(TWO_RULES, "the budget passed.", 0.5),
+        score_response(TWO_RULES, "the budget passed.", 1.0),
+        score_response(TWO_RULES, "the budget passed."),
+    ]
+    assert summarize(scores)["faithfulness"] == 0.75
 
 
 @pytest.mark.parametrize(

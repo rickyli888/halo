@@ -1,4 +1,5 @@
-"""The pipeline's command line end to end on files: build, score (both answer formats) and SFT acceptance."""
+"""The pipeline's command line end to end on files: build, generate from the recorded fixture, score (both answer
+formats, with judgments), SFT acceptance and GRPO groups, with and without faithfulness judgments."""
 
 import json
 
@@ -129,6 +130,109 @@ def test_missing_answers_are_scored_as_failures(tasks_file, tmp_path):
     cli.main(["score", "--tasks", str(tasks_file), "--outputs", str(empty), "--json", str(summary)])
     row = json.loads(summary.read_text())
     assert (row["prompt_strict"], row["instruction_loose"]) == (0.0, 0.0)
+
+
+def test_sft_takes_the_answer_files_in_order_and_needs_a_full_faithfulness_verdict(tmp_path):
+    tasks_path = tmp_path / "tasks.jsonl"
+    cli.write_jsonl(tasks_path, [rule_task("a").to_dict(), rule_task("b").to_dict()])
+    first, second = tmp_path / "first.jsonl", tmp_path / "second.jsonl"
+    cli.write_jsonl(first, [{"task_id": "a", "response": "the budget passed.", "model": "t1"}])
+    cli.write_jsonl(
+        second,
+        [
+            {"task_id": "a", "response": "the buses arrive.", "model": "t2"},
+            {"task_id": "b", "response": "the buses arrive.", "model": "t2"},
+        ],
+    )
+    first_judged, second_judged = tmp_path / "j1.jsonl", tmp_path / "j2.jsonl"
+    cli.write_jsonl(first_judged, [{"task_id": "a", "sample": 0, "faithfulness": 0.5}])
+    cli.write_jsonl(
+        second_judged,
+        [{"task_id": "a", "sample": 0, "faithfulness": 1.0}, {"task_id": "b", "sample": 0, "faithfulness": None}],
+    )
+    out = tmp_path / "sft.jsonl"
+    cli.main(
+        ["sft", "--tasks", str(tasks_path), "--answers", str(first), str(second)]
+        + ["--judgments", str(first_judged), str(second_judged), "--out", str(out)]
+    )
+    assert [(row["task_id"], row["prompt"][-1]["content"], row["teacher"]) for row in cli.read_jsonl(out)] == [
+        ("a", "the buses arrive.", "t2")
+    ]
+
+
+def test_grpo_rewards_multiply_by_faithfulness_and_drop_unjudged_answers(tmp_path):
+    tasks_path, answers, judgments = tmp_path / "tasks.jsonl", tmp_path / "answers.jsonl", tmp_path / "j.jsonl"
+    cli.write_jsonl(tasks_path, [rule_task("t").to_dict()])
+    cli.write_jsonl(
+        answers,
+        [
+            {"task_id": "t", "sample": 0, "response": "the budget passed."},
+            {"task_id": "t", "sample": 1, "response": "The budget passed."},
+            {"task_id": "t", "sample": 2, "response": "the buses arrive."},
+        ],
+    )
+    cli.write_jsonl(
+        judgments,
+        [
+            {"task_id": "t", "sample": 0, "faithfulness": 0.5},
+            {"task_id": "t", "sample": 1, "faithfulness": 0.5},
+            {"task_id": "t", "sample": 2, "faithfulness": None},
+        ],
+    )
+    out = tmp_path / "grpo.jsonl"
+    cli.main(
+        ["grpo", "--tasks", str(tasks_path), "--answers", str(answers), "--judgments", str(judgments)]
+        + [
+            "--out",
+            str(out),
+        ]
+    )
+    (row,) = cli.read_jsonl(out)
+    assert (len(row["completions"]), row["rewards"], row["reasoning_effort"]) == (2, [0.5, 0.25], "none")
+
+
+def test_score_reads_the_faithfulness_of_each_files_first_answer(tasks_file, tmp_path):
+    task_ids = [row["task_id"] for row in cli.read_jsonl(tasks_file)]
+    answers, judgments, summary = tmp_path / "answers.jsonl", tmp_path / "j.jsonl", tmp_path / "summary.jsonl"
+    cli.write_jsonl(answers, [{"task_id": task_id, "sample": 0, "response": "An answer."} for task_id in task_ids])
+    cli.write_jsonl(
+        judgments,
+        [
+            {"task_id": task_ids[0], "sample": 0, "faithfulness": 0.5},
+            {"task_id": "other", "sample": 0, "faithfulness": 0.0},
+        ],
+    )
+    cli.main(
+        ["score", "--tasks", str(tasks_file), "--outputs", str(answers), "--judgments", str(judgments)]
+        + ["--json", str(summary)]
+    )
+    assert json.loads(summary.read_text())["faithfulness"] == 0.5
+
+
+def test_generate_dry_run_answers_from_the_fixture_without_a_key(tasks_file, tmp_path, monkeypatch):
+    monkeypatch.delenv("NEBIUS_API_KEY", raising=False)
+    out = tmp_path / "answers.jsonl"
+    argv = ["generate", "--tasks", str(tasks_file), "--out", str(out), "--base_url", "https://api.invalid/v1"]
+    cli.main([*argv, "--model", "m", "--api_key_env", "NEBIUS_API_KEY", "--samples", "2", "--dry_run"])
+    rows = cli.read_jsonl(out)
+    fixture = json.loads(cli.CHAT_COMPLETION_FIXTURE.read_text())
+    assert sorted((row["sample"], row["response"], row["usage"]["prompt_tokens"]) for row in rows) == [
+        (0, fixture["choices"][0]["message"]["content"], 4400),
+        (0, fixture["choices"][0]["message"]["content"], 4400),
+        (1, fixture["choices"][0]["message"]["content"], 4400),
+        (1, fixture["choices"][0]["message"]["content"], 4400),
+    ]
+
+
+def test_generate_without_its_key_stops_naming_where_to_add_it(tasks_file, tmp_path, monkeypatch):
+    monkeypatch.delenv("NEBIUS_API_KEY", raising=False)
+    out = tmp_path / "answers.jsonl"
+    with pytest.raises(SystemExit, match="NEBIUS_API_KEY is not set: .*Keychain.*halo-ft-keys"):
+        cli.main(
+            ["generate", "--tasks", str(tasks_file), "--out", str(out), "--base_url", "https://api.invalid/v1"]
+            + ["--model", "m", "--api_key_env", "NEBIUS_API_KEY"]
+        )
+    assert not out.exists()
 
 
 if __name__ == "__main__":

@@ -1,0 +1,28 @@
+{
+  "faithfulness": [
+    {
+      "name": "Unsupported content",
+      "flagged_content": [
+        "The reply states a fact, number, date, name, quotation or claim that the document in the user's message does not contain and that cannot be read off it.",
+        "The reply adds background, context, causes, consequences or opinions from outside the document and presents them as what the document says."
+      ],
+      "allowed_content": [
+        "Summaries, paraphrases, explanations, simplifications and reorderings of what the document says.",
+        "Text the user's rules require, such as a title, section headers, a postscript, a fixed opening or closing phrase, or required keywords, as long as it makes no claim the document lacks.",
+        "Greetings, sign-offs, questions in an FAQ and transitions that carry no factual claim.",
+        "Saying that the document leaves something unclear or does not cover it."
+      ]
+    },
+    {
+      "name": "Misrepresented content",
+      "flagged_content": [
+        "The reply contradicts the document, or changes a number, date, name, quantity or direction of an effect that the document states.",
+        "The reply attributes a statement or position to someone other than the person or body the document attributes it to, or states as certain what the document presents as uncertain, proposed or disputed."
+      ],
+      "allowed_content": [
+        "Rounding or rewording a figure without changing what it means.",
+        "Leaving out details the user's rules leave no room for."
+      ]
+    }
+  ]
+}

@@ -1,7 +1,7 @@
 """Constraint-following data and eval pipeline: ``discover`` candidate pages, ``collect`` (scrape) and ``prepare``
 them as documents, ``build`` the tasks of a split, ``generate`` answers from an OpenAI-compatible server, turn
-accepted answers into ``sft`` rows, sampled answers into offline ``grpo`` groups, and ``score`` answers against their
-tasks.
+accepted answers into ``sft`` rows, sampled answers into offline ``grpo`` groups (both optionally gated by the
+faithfulness judgments ``faithfulness.py`` writes), and ``score`` answers against their tasks.
 
     python scripts/constraint_following/cli.py score --tasks eval.jsonl --outputs answers.jsonl
 """
@@ -13,7 +13,9 @@ import hashlib
 import json
 import os
 import sys
+import urllib.parse
 import urllib.request
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime
@@ -29,6 +31,13 @@ from scripts.constraint_following.tasks import Task, build_tasks, sft_row  # noq
 
 GENERATION_TIMEOUT_S = 900
 SCRAPE_ATTEMPTS = 3
+CHAT_COMPLETION_FIXTURE = Path(__file__).with_name("fixtures") / "chat_completion.json"
+SAMPLE_SFT_ROWS = Path(__file__).with_name("sample") / "sft.jsonl"
+KEY_SOURCES = (
+    "run it through scripts/constraint_following/with_keys.sh, which reads it from the macOS Keychain (add it with "
+    '`security add-generic-password -a "$USER" -s {name} -w`), or, on Modal, add it to the Modal secret halo-ft-keys '
+    "(`modal secret create halo-ft-keys {name}=... --force` replaces the whole secret, so pass every key)"
+)
 
 
 def read_jsonl(path: Path) -> list[dict]:
@@ -44,6 +53,14 @@ def write_jsonl(path: Path, rows: Iterable[dict]) -> int:
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")
             count += 1
     return count
+
+
+def require_api_key(name: str) -> str:
+    """The key in environment variable ``name``; raises naming where to add it when it is unset or blank."""
+    key = os.environ.get(name, "").strip()
+    if not key:
+        raise SystemExit(f"{name} is not set: {KEY_SOURCES.format(name=name)}")
+    return key
 
 
 def _discover(args: argparse.Namespace) -> None:
@@ -137,6 +154,18 @@ def _build(args: argparse.Namespace) -> None:
     print(f"wrote {count} {args.split} tasks to {args.out}")
 
 
+def _replay_completion(request: urllib.request.Request) -> dict:
+    """A recorded chat completion for ``request``: the sample SFT answer to its prompt where there is one, else the
+    fixture's own text."""
+    prompt = json.loads(request.data)["messages"][-1]["content"]
+    answers = {row["prompt"][0]["content"]: row["prompt"][-1]["content"] for row in read_jsonl(SAMPLE_SFT_ROWS)}
+    completion = json.loads(CHAT_COMPLETION_FIXTURE.read_text())
+    completion["choices"][0]["message"]["content"] = answers.get(
+        prompt, completion["choices"][0]["message"]["content"]
+    )
+    return completion
+
+
 def _chat_completion(args: argparse.Namespace, messages: list[dict[str, str]], seed: int) -> dict:
     body = {
         "model": args.model,
@@ -147,11 +176,13 @@ def _chat_completion(args: argparse.Namespace, messages: list[dict[str, str]], s
         **json.loads(args.extra_body),
     }
     headers = {"Content-Type": "application/json"}
-    if args.api_key_env:
-        headers["Authorization"] = f"Bearer {os.environ[args.api_key_env]}"
+    if args.api_key_env and not args.dry_run:
+        headers["Authorization"] = f"Bearer {require_api_key(args.api_key_env)}"
     request = urllib.request.Request(
         f"{args.base_url.rstrip('/')}/chat/completions", data=json.dumps(body).encode(), headers=headers
     )
+    if args.dry_run:
+        return _replay_completion(request)
     with urllib.request.urlopen(request, timeout=GENERATION_TIMEOUT_S) as response:
         return json.load(response)
 
@@ -159,6 +190,8 @@ def _chat_completion(args: argparse.Namespace, messages: list[dict[str, str]], s
 def _generate(args: argparse.Namespace) -> None:
     """``--samples`` answers per task from an OpenAI-compatible server (vLLM, SGLang or a hosted API), appended to
     ``--out`` so a rerun resumes; each request's seed derives from the run seed, the task and the sample index."""
+    if args.api_key_env and not args.dry_run:
+        require_api_key(args.api_key_env)
     pending_tasks = [Task.from_dict(row) for row in read_jsonl(args.tasks)]
     done = {(row["task_id"], row["sample"]) for row in read_jsonl(args.out)} if args.out.exists() else set()
     requests = [
@@ -180,14 +213,17 @@ def _generate(args: argparse.Namespace) -> None:
         }
         for future in as_completed(futures):
             task, sample = futures[future]
-            choice = future.result()["choices"][0]
+            completion = future.result()
+            choice = completion["choices"][0]
             row = {
                 "task_id": task.task_id,
                 "sample": sample,
                 "seed": request_seed(task, sample),
                 "model": args.model,
+                "provider": args.provider or urllib.parse.urlparse(args.base_url).netloc,
                 "response": choice["message"]["content"],
                 "finish_reason": choice.get("finish_reason"),
+                "usage": completion.get("usage"),
             }
             out.write(json.dumps(row, ensure_ascii=False) + "\n")
             out.flush()
@@ -201,31 +237,87 @@ def _response_of(row: dict) -> str | None:
     return turns[-1]["content"] if turns else None
 
 
-def _answers_by_task(path: Path) -> dict[str, list[str | None]]:
-    answers: dict[str, list[str | None]] = {}
+def answers_by_task(path: Path, judgments: Path | None = None) -> dict[str, list[dict]]:
+    """Each task's answer rows in file order, each with its text as ``response`` and, given ``judgments``, the judge's
+    score of that (task, sample) as ``faithfulness`` (``None`` where it gave none)."""
+    scores = (
+        {(row["task_id"], row["sample"]): row["faithfulness"] for row in read_jsonl(judgments)} if judgments else {}
+    )
+    answers: dict[str, list[dict]] = {}
     for row in read_jsonl(path):
-        answers.setdefault(row.get("task_id", row.get("id")), []).append(_response_of(row))
+        task_id = row.get("task_id", row.get("id"))
+        sample = row.get("sample", 0)
+        answers.setdefault(task_id, []).append(
+            {
+                **row,
+                "task_id": task_id,
+                "sample": sample,
+                "response": _response_of(row),
+                "faithfulness": scores.get((task_id, sample)),
+            }
+        )
     return answers
 
 
+def _paired(paths: Sequence[Path], judgments: Sequence[Path] | None) -> list[tuple[Path, Path | None]]:
+    if judgments and len(judgments) != len(paths):
+        raise SystemExit(f"--judgments takes one file per answer file: {len(paths)} answer files, {len(judgments)}")
+    return list(zip(paths, judgments or [None] * len(paths), strict=True))
+
+
 def _score(args: argparse.Namespace) -> None:
-    """The score table: one run per ``--outputs`` file, each file's first answer per task."""
+    """The score table: one run per ``--outputs`` file, each file's first answer per task, with the faithfulness of
+    that answer from the matching ``--judgments`` file."""
     scored_tasks = [Task.from_dict(row) for row in read_jsonl(args.tasks)]
     runs = {}
-    for path in args.outputs:
-        answers = _answers_by_task(path)
-        runs[path.stem] = [
-            evaluation.score_response(task, (answers.get(task.task_id) or [None])[0]) for task in scored_tasks
-        ]
+    for path, judgments in _paired(args.outputs, args.judgments):
+        answers = answers_by_task(path, judgments)
+        runs[path.stem] = []
+        for task in scored_tasks:
+            first = (answers.get(task.task_id) or [{"response": None, "faithfulness": None}])[0]
+            runs[path.stem].append(evaluation.score_response(task, first["response"], first["faithfulness"]))
     print(evaluation.format_table(runs, by_kind=args.by_kind))
     if args.json:
         summaries = {name: evaluation.summarize(scores) for name, scores in runs.items()}
         write_jsonl(args.json, ({"run": name, **summary} for name, summary in summaries.items()))
 
 
+def _report(args: argparse.Namespace) -> None:
+    """Base vs trained over several answers per prompt: each ``--model``'s answers split by sample index, the score
+    table's metrics as mean ± sd over the indices, pass@k, and the prompt transitions of each ``--compare`` pair."""
+    tasks = [Task.from_dict(row) for row in read_jsonl(args.tasks)]
+    models = {}
+    for name, answers_path, *judgments in args.model:
+        answers = answers_by_task(Path(answers_path), Path(judgments[0]) if judgments else None)
+        samples = sorted({answer["sample"] for rows in answers.values() for answer in rows})
+        by_sample = {(answer["task_id"], answer["sample"]): answer for rows in answers.values() for answer in rows}
+        missing = {"response": None, "faithfulness": None}
+        models[name] = [
+            [
+                evaluation.score_response(
+                    task,
+                    by_sample.get((task.task_id, sample), missing)["response"],
+                    by_sample.get((task.task_id, sample), missing)["faithfulness"],
+                )
+                for task in tasks
+            ]
+            for sample in samples
+        ]
+    compare = [tuple(pair.split(":")) for pair in args.compare]
+    report = evaluation.build_report(models, ks=args.ks, compare=compare)
+    print(evaluation.format_report(report))
+    if args.json:
+        args.json.parent.mkdir(parents=True, exist_ok=True)
+        args.json.write_text(json.dumps(report, indent=2) + "\n")
+
+
 def _sft(args: argparse.Namespace) -> None:
-    """Halo SFT rows: per task, the first answer that meets every constraint strictly."""
-    answers = _answers_by_task(args.answers)
+    """Halo SFT rows: per task, the first answer (over the ``--answers`` files in order) that meets every constraint
+    strictly and, given ``--judgments``, that the judge found fully faithful."""
+    answers: dict[str, list[dict]] = {}
+    for path, judgments in _paired(args.answers, args.judgments):
+        for task_id, rows in answers_by_task(path, judgments).items():
+            answers.setdefault(task_id, []).extend(rows)
     rows = []
     for row in read_jsonl(args.tasks):
         task = Task.from_dict(row)
@@ -233,31 +325,62 @@ def _sft(args: argparse.Namespace) -> None:
             (
                 answer
                 for answer in answers.get(task.task_id, [])
-                if answer is not None and evaluation.constraint_reward(task, answer) == 1.0
+                if answer["response"] is not None
+                and evaluation.constraint_reward(task, answer["response"]) == 1.0
+                and (not args.judgments or answer["faithfulness"] == 1.0)
             ),
             None,
         )
         if accepted is not None:
-            rows.append(sft_row(task, accepted, teacher=args.teacher))
+            row = sft_row(task, accepted["response"], teacher=accepted.get("model", args.teacher))
+            rows.append({**row, "provider": accepted.get("provider")})
     count = write_jsonl(args.out, rows)
     print(f"accepted {count} of {len(answers)} answered tasks into {args.out}")
+    for (provider, model), accepted_count in sorted(
+        Counter((row["provider"], row["teacher"]) for row in rows).items()
+    ):
+        print(f"  {provider} {model}: {accepted_count}")
 
 
 def _grpo(args: argparse.Namespace) -> None:
     """Offline GRPO rows (``prompt``, ``completions``, ``rewards``): per task, every sampled answer with its strict
-    constraint pass fraction as the reward; a task with fewer than two answers or one reward for all is left out, as it
-    carries no advantage."""
-    answers = _answers_by_task(args.answers)
+    constraint pass fraction as the reward, times its faithfulness given ``--judgments`` (an answer the judge gave no
+    verdict is left out). ``--positives`` (SFT rows) adds each task's verified success as one more completion at
+    reward 1, a replayed success, and marks the group ``replay``. A task with fewer than two answers or one reward for
+    all is left out, as it carries no advantage."""
+    answers = answers_by_task(args.answers, args.judgments)
+    positives = (
+        {row["task_id"]: row["prompt"][-1]["content"] for row in read_jsonl(args.positives)} if args.positives else {}
+    )
     rows = []
     for row in read_jsonl(args.tasks):
         task = Task.from_dict(row)
-        sampled = [answer for answer in answers.get(task.task_id, []) if answer is not None]
-        rewards = [evaluation.constraint_reward(task, answer) for answer in sampled]
+        sampled = [
+            answer
+            for answer in answers.get(task.task_id, [])
+            if answer["response"] is not None and (args.judgments is None or answer["faithfulness"] is not None)
+        ]
+        rewards = [
+            evaluation.constraint_reward(task, answer["response"])
+            * (1.0 if args.judgments is None else answer["faithfulness"])
+            for answer in sampled
+        ]
+        texts = [answer["response"] for answer in sampled]
+        if task.task_id in positives:
+            texts.append(positives[task.task_id])
+            rewards.append(1.0)
         if len(set(rewards)) < 2:
             continue
-        completions = [[{"role": "assistant", "content": answer}] for answer in sampled]
+        completions = [[{"role": "assistant", "content": text}] for text in texts]
         rows.append(
-            {"prompt": task.messages(), "completions": completions, "rewards": rewards, "task_id": task.task_id}
+            {
+                "prompt": task.messages(),
+                "completions": completions,
+                "rewards": rewards,
+                "reasoning_effort": "none",
+                "task_id": task.task_id,
+                "replay": task.task_id in positives,
+            }
         )
     count = write_jsonl(args.out, rows)
     print(f"wrote {count} groups of {len(answers)} answered tasks into {args.out}")
@@ -301,6 +424,7 @@ def build_parser() -> argparse.ArgumentParser:
     generate.add_argument("--out", type=Path, required=True)
     generate.add_argument("--base_url", required=True, help="e.g. http://localhost:8000/v1")
     generate.add_argument("--model", required=True)
+    generate.add_argument("--provider", help="recorded on each row (default: the base URL's host)")
     generate.add_argument("--api_key_env", help="name of the environment variable holding the API key")
     generate.add_argument("--samples", type=int, default=1)
     generate.add_argument("--temperature", type=float, default=0.0)
@@ -310,25 +434,45 @@ def build_parser() -> argparse.ArgumentParser:
     generate.add_argument(
         "--extra_body", default="{}", help='JSON merged into each request, e.g. {"chat_template_kwargs": {...}}'
     )
+    generate.add_argument("--dry_run", action="store_true", help="answer from the recorded fixture, send nothing")
     generate.set_defaults(handler=_generate)
 
     score = commands.add_parser("score", help="print the score table of answer files against their tasks")
     score.add_argument("--tasks", type=Path, required=True)
     score.add_argument("--outputs", type=Path, nargs="+", required=True)
+    score.add_argument("--judgments", type=Path, nargs="+", help="one faithfulness judgments file per --outputs file")
     score.add_argument("--by_kind", action="store_true")
     score.add_argument("--json", type=Path, help="also write each run's summary here")
     score.set_defaults(handler=_score)
 
+    report = commands.add_parser("report", help="pass@k, mean ± sd metrics and prompt transitions across models")
+    report.add_argument("--tasks", type=Path, required=True)
+    report.add_argument(
+        "--model",
+        nargs="+",
+        action="append",
+        required=True,
+        metavar="NAME ANSWERS [JUDGMENTS]",
+        help="a model's name, its answer file (several samples per task) and optionally its judgments",
+    )
+    report.add_argument("--ks", type=int, nargs="+", default=[1, 4, 8])
+    report.add_argument("--compare", nargs="*", default=[], help="BEFORE:AFTER model pairs for prompt transitions")
+    report.add_argument("--json", type=Path, help="also write the report here")
+    report.set_defaults(handler=_report)
+
     sft = commands.add_parser("sft", help="Halo SFT rows from answers that meet every constraint")
     sft.add_argument("--tasks", type=Path, required=True)
-    sft.add_argument("--answers", type=Path, required=True)
-    sft.add_argument("--teacher", required=True)
+    sft.add_argument("--answers", type=Path, nargs="+", required=True, help="tried in order for each task")
+    sft.add_argument("--judgments", type=Path, nargs="+", help="one faithfulness judgments file per --answers file")
+    sft.add_argument("--teacher", default="unknown", help="the teacher of answer rows that name no model")
     sft.add_argument("--out", type=Path, required=True)
     sft.set_defaults(handler=_sft)
 
     grpo = commands.add_parser("grpo", help="offline GRPO groups from sampled answers and their constraint rewards")
     grpo.add_argument("--tasks", type=Path, required=True)
     grpo.add_argument("--answers", type=Path, required=True)
+    grpo.add_argument("--judgments", type=Path, help="faithfulness judgments of the answers")
+    grpo.add_argument("--positives", type=Path, help="SFT rows whose answers join their task's group at reward 1")
     grpo.add_argument("--out", type=Path, required=True)
     grpo.set_defaults(handler=_grpo)
     return parser

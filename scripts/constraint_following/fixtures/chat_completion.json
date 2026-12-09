@@ -1,0 +1,14 @@
+{
+  "id": "chatcmpl-dry-run",
+  "object": "chat.completion",
+  "created": 1796083200,
+  "model": "dry-run",
+  "choices": [
+    {
+      "index": 0,
+      "message": {"role": "assistant", "content": "I wrote this dry-run answer, citing 1234 figures."},
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {"prompt_tokens": 4400, "completion_tokens": 900, "total_tokens": 5300}
+}
