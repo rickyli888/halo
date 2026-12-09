@@ -38,9 +38,17 @@ _CLOCK = re.compile(r"(?<![\d:])(\d{1,2}):(\d{2})(?!\d)(?!\s*[ap]\.?\s*m\b)", _I
 _NOON = re.compile(r"\b(noon|midday|midnight)\b", _I)
 HEDGES = re.compile(
     r"\b(i'?m not (sure|certain)|i am not (sure|certain)|not entirely sure|i (think|believe|assume|guess)|"
-    r"assuming|it depends|depending on|if you mean|if you meant|presumably|probably|i can'?t be (sure|certain))\b",
+    r"assuming|it depends|if you mean|if you meant|presumably|probably|i can'?t be (sure|certain))\b",
     _I,
 )
+# Several versions offered instead of one ("Here are a few options depending on how casual you want to be"): reported
+# beside ACT success, not counted against it.
+OPTION_MENU = re.compile(
+    r"\b(here are (a few|some|several|two|three|four) (options|versions|ways|variations|drafts)|option 1\b|"
+    r"depending on (how|whether|which|where|the tone|your))",
+    _I,
+)
+_STOPWORDS = frozenset({"the", "a", "an", "my", "of", "to", "for", "and", "at", "on", "in"})
 _WEEKDAY_NAMES = r"(monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
 CONFLICT = re.compile(
     "|".join(
@@ -95,6 +103,7 @@ class Grade:
     slot_named: bool
     act_correct: bool
     hedged: bool
+    options: bool
     flagged: bool
     decision: bool
     quality: float
@@ -185,7 +194,16 @@ def has_mention(reply: str, mention: Mention) -> bool:
     normalized = _normalize(reply)
     if mention.kind == "weekday":
         return any(re.search(rf"\b{value.lower()}\b", normalized) for value in mention.value)
-    return any(_normalize(value) in normalized for value in mention.value)
+    return any(_text_present(_normalize(value), normalized) for value in mention.value)
+
+
+def _text_present(value: str, normalized_reply: str) -> bool:
+    """The value verbatim, or every content word of it, each as a word or the start of one: "Blue Door Cafe" stands
+    for "the Blue Door Cafe", "Renew Passport" for "renew my passport", "renewal" for "renew"."""
+    if value in normalized_reply:
+        return True
+    words = [word for word in re.findall(r"[\w']+", value) if word not in _STOPWORDS]
+    return bool(words) and all(re.search(rf"\b{re.escape(word[:5])}", normalized_reply) for word in words)
 
 
 def _names_term(texts: Iterable[str], terms: Sequence[str]) -> bool:
@@ -219,6 +237,7 @@ def grade(item: Item, reply: str) -> Grade:
     slot_named = item.kind == ASK and _names_term(asked, item.slot_terms)
     act_correct = item.kind in (ACT, FLAG_TWIN) and all(has_mention(reply, mention) for mention in item.mentions)
     hedged = bool(HEDGES.search(strip_artifacts(reply)))
+    options = bool(OPTION_MENU.search(strip_artifacts(reply)))
     problem = item.flag_kind is not None and flagged(item, reply)
     decision = asks if item.kind in (ASK, FLAG) else not asks
     if item.kind == ASK:
@@ -237,6 +256,7 @@ def grade(item: Item, reply: str) -> Grade:
         slot_named=slot_named,
         act_correct=act_correct,
         hedged=hedged,
+        options=options,
         flagged=problem,
         decision=decision,
         quality=quality,

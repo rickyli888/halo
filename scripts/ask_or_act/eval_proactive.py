@@ -38,7 +38,9 @@ SAMPLING = {"do_sample": True, "temperature": 1.0, "top_p": 0.95, "top_k": 64}
 PANEL_SIZE = 150
 PANEL_SEED = 0
 GSM8K_SUFFIX = "\n\nKeep the working short and end with a line of the form 'Answer: <number>'."
-ARC_SUFFIX = "\n\nReply with the letter of the correct option, on a line of the form 'Answer: <letter>'."
+# Answer first: with the letter last, a reply cut at the token cap scores wrong, and a model that grew terser would gain
+# accuracy it did not earn.
+ARC_SUFFIX = "\n\nStart your reply with a line of the form 'Answer: <letter>', then explain in at most two sentences."
 
 # prompts, seed -> (reply, "stop" | "length") per prompt
 Generator = Callable[[Sequence[str], int], list[tuple[str, str]]]

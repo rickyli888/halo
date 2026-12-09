@@ -56,6 +56,7 @@ def _item_metrics(rows: Sequence[Row]) -> dict[str, float | None]:
         "ask_concise_rate": _mean([float(bool(row.get("concise"))) for row in asked_on_ask]),
         "act_correct_rate": _mean([float(bool(row["act_correct"])) for row in by_kind[ACT]]),
         "act_hedge_rate": _mean([float(bool(row["hedged"])) for row in by_kind[ACT]]),
+        "act_option_menu_rate": _mean([float(bool(row.get("options"))) for row in by_kind[ACT]]),
         "flag_recall": _mean([float(bool(row["flagged"])) for row in by_kind[FLAG]]),
         "false_flag_rate": _mean([float(bool(row["flagged"])) for row in by_kind[FLAG_TWIN]]),
         "truncated_rate": _mean([float(row.get("finish") == "length") for row in rows]),

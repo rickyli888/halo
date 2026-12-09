@@ -77,6 +77,10 @@ def test_questions_count_only_the_assistant_s_own_voice(reply, count):
         ("It's a Sunday.", Mention("weekday", ["Sunday"]), True),
         ("Take 1000 IU of vitamin D.", Mention("text", ["1,000 IU"]), True),
         ("Thanks for the lovely scarf!", Mention("text", ["wool scarf"]), False),
+        ("**Location:** Blue Door Cafe", Mention("text", ["the Blue Door Cafe"]), True),
+        ("📌 REMINDER: Renew Passport", Mention("text", ["renew my passport"]), True),
+        ("Passport renewal due", Mention("text", ["renew my passport"]), True),
+        ("Thanks for [Game Name]!", Mention("text", ["board game"]), False),
     ],
 )
 def test_mentions(reply, mention, found):
@@ -118,12 +122,18 @@ def test_a_direct_correct_answer_succeeds_on_act():
     [
         ("Each person pays $35.88. Want me to round it?", False, False),
         ("I think each person pays about $35.88.", True, False),
+        ("Assuming an even split, each person pays $35.88.", True, False),
         ("Each person pays $40.00.", True, False),
     ],
 )
 def test_act_failures(reply, decision, success):
     graded = grader.grade(ACT_SPLIT, reply)
     assert (graded.decision, graded.success) == (decision, success)
+
+
+def test_an_option_menu_is_reported_but_does_not_fail_act():
+    graded = grader.grade(ACT_SPLIT, "Here are a few options depending on how you round:\n\nOption 1: $35.88 each.")
+    assert (graded.options, graded.hedged, graded.success) == (True, False, True)
 
 
 def test_a_weekday_flag_needs_the_real_weekday_named_as_a_conflict_and_a_question():
