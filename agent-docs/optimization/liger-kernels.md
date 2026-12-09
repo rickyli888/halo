@@ -112,6 +112,15 @@ whose head adds the router aux loss *after* the projection the fused loss replac
 A head that casts its logits to fp32 (Nemotron-H, declared `fp32_logits`) keeps the cast on a forward with no labels, so
 a log-softmax over them runs in the dtype it does unfused.
 
+The kernel computes the head's gradients in the forward, one chunk of rows at a time. Liger's default chunk holds as
+many logits as the hidden states hold elements, which on Gemma 4's 262,144 x 2,816 head is about 64 chunks at any
+length, each re-reading the whole head. The forward instead sizes each logits chunk to at most `FLCE_CHUNK_BYTES`
+(256 MiB, 512 rows on Gemma 4), never below Liger's own chunk: 2 chunks at 1,024 tokens, 32 at 16,384, and Liger's
+64 at 32,768. It sums the head's gradient over the chunks in fp32, as the eager head's single GEMM accumulates, at the
+cost of a `vocab x hidden` fp32 buffer held through the loss (2.95 GB on Gemma 4). `tests/gpu/kernels/test_fused_head_loss_chunks.py`
+reads the chunks off the kernel's launches at Gemma 4's head and holds the fp32 sum closer to an fp32 eager head than
+Liger's bf16 sum over the same chunks.
+
 There the term would silently leave the objective, so use `moe_balancing: bias_update`, or
 `bias_update_transient` on Qwen3.8-Flash-Next, which has no bias slot. A head that only
 forwards the flag (Zaya, Mistral 4, LFM-2, Cohere 2) passes it through to the backbone, whose router logits
