@@ -140,7 +140,9 @@ def test_fused_loss_scores_only_the_kept_vocabulary_under_the_softcap(monkeypatc
     kept = model.config.vocab_size // 2
     transform = HeadTransform(softcap=SOFTCAP, vocab_size=kept)
     monkeypatch.setattr(
-        cross_entropy, "resolve_head_transform_spec", lambda model_class: types.SimpleNamespace(transform=lambda c: transform)
+        cross_entropy,
+        "resolve_head_transform_spec",
+        lambda model_class: types.SimpleNamespace(transform=lambda c: transform),
     )
     input_ids, labels = _batch(model)
     labels = torch.where(labels == -100, labels, labels % kept)
