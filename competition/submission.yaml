@@ -31,10 +31,10 @@ track: "ft-inkling"
 partner_tracks: []
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: ""
+title: "Inkling 2 Mini, SFT on its own passing answers to many-rule tasks over real documents: +2.3 pp strict, within noise"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: ""
+description: "Attention LoRA on Inkling 2 Mini, trained with Halo SFT at reasoning effort low on 2,019 rows: for each training task, the shortest answer meeting every rule, with its reasoning, from 8 samples of Mini itself (1,941 rows) or of Inkling 2 Small where Mini never passed (78 rows). Tasks ask the model to summarize, explain or extract from one of 320 openly licensed web pages under 4 to 8 rules that code checks exactly. On 176 tasks over 44 held-out pages, 3 seeds, strict accuracy goes from 59.3% to 61.6%, a paired difference of +2.3 pp whose 95% CI (-2.3 to +6.8) includes zero, so the gain is within noise. Loose accuracy rises 1.7 pp, instruction-level accuracy holds, and answers cut off at the 4,096-token limit rise from 2 to 9 of 528. A DPO run from the base on 450 of Mini's own near-miss and cut-off pairs left the reward margin at zero and did not move the policy; it was not evaluated."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -54,11 +54,11 @@ base_commit: "d18283633f241412d888c2d9a3c3858698be38bd"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: ""       # ONE command that reproduces your result
-  config: ""        # path of the configuration it uses, if any
+  command: "bash scripts/constraint_following/vllm_eval.sh thinkingmachines/Inkling-2-Mini --tasks scripts/constraint_following/eval_data/eval_tasks.jsonl --out /tmp/ft-inkling/eval --seeds 0 1 2 --panel scripts/constraint_following/eval_data/general_panel.jsonl"       # ONE command that reproduces your result
+  config: "examples/sft/inkling2/inkling2-mini-constraints-lora.yaml"        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
-  hardware: ""      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  hardware: "H200"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
+  minutes: 11     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -68,18 +68,30 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
-  seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
+  metric: "strict prompt-level accuracy: the share of constraint tasks whose answer meets every rule under the strict check"        # what you measured, for example "tokens per second per GPU" or "task success"
+  unit: "share of eval tasks"
+  baseline: 0.593    # headline number WITHOUT your change (base commit, or the base model)
+  value: 0.616       # the same WITH it
+  repeats: 3     # how many times you measured each side. At least 3.
+  seed: 42
+  conditions: "176 tasks over 44 pages held out by a hash of the page id (scripts/constraint_following/eval_data/eval_tasks.jsonl), 4 to 8 rules each; one answer per task per sampling seed 0, 1 and 2; reasoning effort low, temperature 1, up to 4,096 new tokens; vLLM v0.35.0 (vllm/vllm-openai@sha256:6c27307dbe2b3a583956105529245b6a5d06c69c8892f538a049468321ca06d2) on one H200 with --reasoning-parser inkling, base model and merged adapter served alike. Paired by task and seed (528 pairs), 95% bootstrap CI of the difference over tasks: -0.023 to +0.068. Strict per seed: base 0.597, 0.591, 0.591; SFT 0.648, 0.602, 0.597. Answers cut off at the token limit with no answer text: base 2 of 528 (0, 0, 2 per seed), SFT 9 of 528 (3, 5, 1). Base on OpenRouter fp4 on the same tasks, 2 seeds: 0.557."    # anything else that fixes the measurement: batch size, context length, sampling settings
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  points:
+    - {label: "loose prompt-level accuracy, 3 seeds", baseline: 0.665, value: 0.682}
+    - {label: "instruction-level strict accuracy, 3 seeds", baseline: 0.91, value: 0.906}
+    - {label: "share of answers cut off at 4,096 tokens with no answer, 528 per side", baseline: 0.0038, value: 0.017}
+    - {label: "word count rule met, seed 0 (55 rules)", baseline: 0.8, value: 0.873}
+    - {label: "numbered list rule met, seed 0 (24 rules)", baseline: 0.875, value: 1.0}
+    - {label: "markdown table rule met, seed 0 (57 rules)", baseline: 0.842, value: 0.877}
+    - {label: "uppercase rule met, seed 0 (34 rules)", baseline: 0.588, value: 0.618}
+    - {label: "bold highlights rule met, seed 0 (50 rules)", baseline: 0.9, value: 0.94}
+    - {label: "excluded keywords rule met, seed 0 (42 rules)", baseline: 0.929, value: 0.976}
+    - {label: "quote from document rule met, seed 0 (42 rules)", baseline: 1.0, value: 0.905}
+    - {label: "paragraph count rule met, seed 0 (26 rules)", baseline: 1.0, value: 0.885}
+    - {label: "no commas rule met, seed 0 (42 rules)", baseline: 1.0, value: 0.929}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -102,15 +114,17 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
+  # TODO(user): the submitted checkpoint is undecided: the SFT adapter (measured above) or the DPO adapter (not
+  # evaluated, training margin flat). Fill checkpoint and dataset once one is chosen and published.
   checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
-  recipe: ""            # path of the Halo config you trained with
-  command: ""           # the training command you ran. Its seed goes in result.seed.
+  recipe: "examples/sft/inkling2/inkling2-mini-constraints-lora.yaml"            # path of the Halo config you trained with
+  command: "python scripts/training/sft.py examples/sft/inkling2/inkling2-mini-constraints-lora.yaml --report_to=none, with the recipe's dataset line pointed at the full SFT file, then merge_peft_adapters.py --streaming (scripts/constraint_following/hf_jobs.py train --method sft --merge)"           # the training command you ran. Its seed goes in result.seed.
   dataset: ""           # where your FULL training dataset is, on HuggingFace
-  dataset_code: ""      # path of the code that generated it
-  generated_with: []    # models that generated the data, each as "<service>: <model>"
-  eval_command: ""      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: ""         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  dataset_code: "scripts/constraint_following"      # path of the code that generated it
+  generated_with: ["OpenRouter: thinkingmachines/inkling-2-mini", "OpenRouter: thinkingmachines/inkling-2-small"]    # models that generated the data, each as "<service>: <model>"
+  eval_command: "bash scripts/constraint_following/vllm_eval.sh thinkingmachines/Inkling-2-Mini --tasks scripts/constraint_following/eval_data/eval_tasks.jsonl --out /tmp/ft-inkling/eval --seeds 0 1 2 --panel scripts/constraint_following/eval_data/general_panel.jsonl"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
+  eval_data: "scripts/constraint_following/eval_data/eval_tasks.jsonl (176 tasks, built by cli.py build --split eval --per_document 4 from 44 held-out pages) and scripts/constraint_following/eval_data/general_panel.jsonl (100 seeded items each of GSM8K test, MMLU test and IFEval)"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
@@ -156,10 +170,10 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
 artifacts: []       # paths with logs, traces or profiles
-agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
-limitations: ""     # free form: where it does not help, what it costs, what you did not test
+agents: [{name: "Claude Code", model: "claude-opus-5-5"}]          # coding agents used: - {name: "Claude Code", model: "..."}
+notes: "eval_command runs in the vLLM image vllm/vllm-openai@sha256:6c27307dbe2b3a583956105529245b6a5d06c69c8892f538a049468321ca06d2 and scores the base model; pass the merged adapter's directory or Hub repo in place of thinkingmachines/Inkling-2-Mini to score the trained one. vLLM serves no LoRA on Mini, so the adapter is merged into the release first (merge_peft_adapters.py --streaming keeps the release's NVFP4 experts). The general panel is scored with python3 scripts/constraint_following/general_panel.py score --panel scripts/constraint_following/eval_data/general_panel.jsonl --answers /tmp/ft-inkling/eval/general-answers.jsonl, which needs lm_eval[ifeval]==0.4.9 and transformers==4.46.3. Base Mini on the panel, seed 0: GSM8K 0.96, MMLU 0.91, IFEval strict 0.84 and loose 0.87; the trained model's panel was not run. Every GPU step ran on Hugging Face Jobs through scripts/constraint_following/hf_jobs.py. A DPO run from the base (examples/preference/inkling2/dpo-inkling2-mini-constraints-lora.yaml, 450 pairs, 28 steps at learning rate 1e-5) kept a reward margin of about zero (-0.011 over its first 10 steps, -0.019 over its last 10) and pair accuracy at or under 0.45; it was not evaluated."           # free form: anything else the judges should know
+limitations: "The strict gain is within noise (95% CI -2.3 to +6.8 pp) and answers cut off at the token limit rise from 2 to 9 of 528: the trained model more often counts words or sentences in its reasoning until it runs out of tokens. Halo trains over the experts dequantized to bf16 while vLLM serves them in NVFP4. The eval has 176 tasks on 44 pages, English only, with rules from our own checker set rather than an external benchmark. The general panel ran on the base model only."     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
-extra: {}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}
+extra: {model: "thinkingmachines/Inkling-2-Mini"}           # for example {model: "openai/gpt-oss-20b", reference_row: "gpt-oss-20b-sft-ep8"}

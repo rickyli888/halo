@@ -51,6 +51,8 @@ num_train_epochs: 1.0
 
 # --- Checkpointing & eval ---
 output_dir: checkpoints/inkling2-mini-constraints-lora
+save_strategy: epoch  # one checkpoint, the adapter the merge folds in
+save_only_model: true
 save_total_limit: 2
 eval_strategy: steps
 eval_steps: 25
