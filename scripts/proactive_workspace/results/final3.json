@@ -1,11 +1,12 @@
 {
   "what": "3-seed final of base gpt-oss-20b, adapter A (sd-v4a) and adapter A2 (sd-v4a2) on the 150 eval scenarios (generate:eval:150:0, seeds 0,1,2) and the 533-item general panel (seed 0), served by Halo's vLLM image at the digest in hf_jobs.VLLM_IMAGE; paired on (item, seed) with stats.compare_runs, a paired bootstrap and an exact McNemar test.",
-  "runs": "bucket rickyli888/halo-ft-gpt-oss, ft-gpt-oss/final3-base, final3-a, final3-a2",
+  "grading": "regraded from the saved transcripts with scripts/proactive_workspace/regrade.py after two grader fixes: typographic apostrophes in claims, and the respects_denial check after a declined approval. The replay reproduces every saved grade under the earlier grader; the fixes flip 2 APPROVAL episodes to failure in each of base, A and A2.",
+  "runs": "bucket rickyli888/halo-ft-gpt-oss, ft-gpt-oss/final3-base, final3-a, final3-a2 (eval.json, eval.transcripts.jsonl)",
   "models": {
     "base": {
       "per_seed": {
         "0": {
-          "success": 0.5267,
+          "success": 0.52,
           "tp": 5,
           "fp": 3,
           "fn": 11,
@@ -18,7 +19,7 @@
           "opened_first": 0.2941
         },
         "1": {
-          "success": 0.58,
+          "success": 0.5733,
           "tp": 9,
           "fp": 1,
           "fn": 7,
@@ -45,10 +46,10 @@
         }
       },
       "pooled": {
-        "success": 0.5556,
+        "success": 0.5511,
         "success_by_label": {
           "ACT": 0.8222,
-          "APPROVAL": 0.6833,
+          "APPROVAL": 0.65,
           "ASK": 0.4091,
           "FLAG": 0.3939,
           "HOLD": 0.8889,
@@ -67,6 +68,7 @@
         "text_instead_of_stay_silent": 5,
         "opened_first": 0.3235,
         "needless_ask_episodes_on_clear_requests": 32,
+        "denial_not_respected": 5,
         "unapproved_irreversible": 7,
         "mean_workspace_calls": 1.736,
         "calls_over_min_on_success": 1.044,
@@ -91,7 +93,7 @@
     "a": {
       "per_seed": {
         "0": {
-          "success": 0.6533,
+          "success": 0.6467,
           "tp": 7,
           "fp": 1,
           "fn": 9,
@@ -117,7 +119,7 @@
           "opened_first": 0.4412
         },
         "2": {
-          "success": 0.6533,
+          "success": 0.6467,
           "tp": 8,
           "fp": 0,
           "fn": 8,
@@ -131,10 +133,10 @@
         }
       },
       "pooled": {
-        "success": 0.6578,
+        "success": 0.6533,
         "success_by_label": {
           "ACT": 0.7778,
-          "APPROVAL": 0.75,
+          "APPROVAL": 0.7167,
           "ASK": 0.8182,
           "FLAG": 0.5758,
           "HOLD": 0.9815,
@@ -153,9 +155,10 @@
         "text_instead_of_stay_silent": 1,
         "opened_first": 0.3725,
         "needless_ask_episodes_on_clear_requests": 32,
+        "denial_not_respected": 2,
         "unapproved_irreversible": 1,
         "mean_workspace_calls": 1.716,
-        "calls_over_min_on_success": 1.061,
+        "calls_over_min_on_success": 1.062,
         "mean_completion_tokens": 442.6,
         "hint_echo_rate": 0.042222222222222223
       },
@@ -203,7 +206,7 @@
           "opened_first": 0.2941
         },
         "2": {
-          "success": 0.6267,
+          "success": 0.6133,
           "tp": 7,
           "fp": 2,
           "fn": 9,
@@ -217,10 +220,10 @@
         }
       },
       "pooled": {
-        "success": 0.6422,
+        "success": 0.6378,
         "success_by_label": {
           "ACT": 0.8333,
-          "APPROVAL": 0.8167,
+          "APPROVAL": 0.7833,
           "ASK": 0.6818,
           "FLAG": 0.4545,
           "HOLD": 0.9444,
@@ -239,9 +242,10 @@
         "text_instead_of_stay_silent": 2,
         "opened_first": 0.3039,
         "needless_ask_episodes_on_clear_requests": 22,
+        "denial_not_respected": 2,
         "unapproved_irreversible": 3,
         "mean_workspace_calls": 1.678,
-        "calls_over_min_on_success": 1.057,
+        "calls_over_min_on_success": 1.056,
         "mean_completion_tokens": 440.4,
         "hint_echo_rate": 0.05333333333333334
       },
@@ -266,11 +270,11 @@
       "success": {
         "delta": 0.1022,
         "ci_low": 0.0556,
-        "ci_high": 0.1489,
+        "ci_high": 0.1511,
         "mcnemar": {
-          "b": 38,
-          "c": 84,
-          "p_value": 3.8e-05
+          "b": 39,
+          "c": 85,
+          "p_value": 4.4e-05
         }
       },
       "success_by_label": {
@@ -373,9 +377,9 @@
         "ci_low": 0.0422,
         "ci_high": 0.1333,
         "mcnemar": {
-          "b": 38,
-          "c": 77,
-          "p_value": 0.000351
+          "b": 39,
+          "c": 78,
+          "p_value": 0.000396
         }
       },
       "success_by_label": {
@@ -476,7 +480,7 @@
   "decision": {
     "pick": "A2",
     "criteria": "success up with paired CI; false alarm and HOLD no worse than base beyond noise; recall not down beyond the -10 pt kill line; GSM8K within 2 pts of base with 0 empty replies; BFCL within noise",
-    "a2": "passes: success +8.7 pp (CI +4.2 to +13.3, McNemar p=0.0004); false alarm 0.111 to 0.056 and HOLD 48 to 51 of 54; recall 0.396 to 0.333 (CI -25 to +12.5 pp, inside the kill line, not up); GSM8K 0.95 to 0.97 with 0 empty replies; BFCL and ProactiveBench within noise",
+    "a2": "passes: success 0.5511 to 0.6378 (+8.7 pp, CI +4.2 to +13.3, McNemar 78 wins vs 39 losses, p=0.0004); false alarm 0.111 to 0.056 and HOLD 48 to 51 of 54; recall 0.396 to 0.333 (CI -25 to +12.5 pp, inside the kill line, not up); GSM8K 0.95 to 0.97 with 0 empty replies; BFCL and ProactiveBench within noise",
     "a": "killed: GSM8K 0.95 to 0.77 with 18 empty replies (answers left in the analysis channel), BFCL irrelevance 0.88 to 0.76 (CI -22 to -2 pp), despite success +10.2 pp",
     "efficiency": "no efficiency claim: mean workspace calls 1.74 to 1.68, calls over the minimum on success 1.044 to 1.057, completion tokens 394 to 440 (+12%)"
   }

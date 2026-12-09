@@ -279,7 +279,7 @@
         0.0422,
         0.1333
       ],
-      "mcnemar_p": 0.00035
+      "mcnemar_p": 0.0004
     },
     "without workspace 13-gram hits": {
       "items_dropped": 17,
@@ -287,9 +287,9 @@
       "delta": 0.0927,
       "ci": [
         0.0451,
-        0.1404
+        0.1429
       ],
-      "mcnemar_p": 0.00026
+      "mcnemar_p": 0.0003
     },
     "without any workspace 8-gram hit": {
       "items_dropped": 38,
@@ -299,7 +299,7 @@
         0.0446,
         0.1548
       ],
-      "mcnemar_p": 0.00044
+      "mcnemar_p": 0.00051
     }
   }
 }
