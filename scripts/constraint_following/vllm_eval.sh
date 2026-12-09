@@ -3,18 +3,21 @@
 # seed at reasoning effort low, temperature 1, up to 4,096 tokens (the settings of the training rollouts), then the
 # strict and loose score table over the seeds. Runs in vllm/vllm-openai v0.35.0, the first release that serves Mini.
 #   bash scripts/constraint_following/vllm_eval.sh thinkingmachines/Inkling-2-Mini \
-#       --tasks eval_tasks.jsonl --out /tmp/eval-base --seeds 0 1 2
+#       --tasks eval_tasks.jsonl --out /tmp/eval-base --seeds 0 1 2 [--panel general_panel.jsonl]
+# --panel also answers the general regression panel once (general_panel.py), scored apart with `general_panel.py score`.
 # VLLM_EXTRA_ARGS adds flags to `vllm serve`.
 set -euo pipefail
 model=$1
 shift
 tasks=""
 out=""
-seeds=(0)
+panel=""
+seeds=(0)  # `--seeds` with no values answers only the --panel
 while [ $# -gt 0 ]; do
     case $1 in
         --tasks) tasks=$2; shift 2 ;;
         --out) out=$2; shift 2 ;;
+        --panel) panel=$2; shift 2 ;;
         --seeds) shift; seeds=(); while [ $# -gt 0 ] && [[ $1 != --* ]]; do seeds+=("$1"); shift; done ;;
         *) echo "unknown argument $1" >&2; exit 2 ;;
     esac
@@ -48,5 +51,13 @@ for seed in "${seeds[@]}"; do
     echo "seed $seed answered in $((SECONDS - start)) s"
     answers+=("$out/answers-seed$seed.jsonl")
 done
-python3 "$repo/scripts/constraint_following/cli.py" score --tasks "$tasks" --outputs "${answers[@]}" --by_kind \
-    --json "$out/summary.jsonl"
+if [ -n "$panel" ]; then
+    start=$SECONDS
+    python3 "$repo/scripts/constraint_following/general_panel.py" generate --panel "$panel" \
+        --out "$out/general-answers.jsonl" --base_url http://localhost:8000/v1 --model policy
+    echo "general panel answered in $((SECONDS - start)) s"
+fi
+if [ ${#answers[@]} -gt 0 ]; then
+    python3 "$repo/scripts/constraint_following/cli.py" score --tasks "$tasks" --outputs "${answers[@]}" --by_kind \
+        --json "$out/summary.jsonl"
+fi
