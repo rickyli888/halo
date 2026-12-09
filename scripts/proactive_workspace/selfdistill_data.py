@@ -26,8 +26,9 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.proactive_workspace.episode import HINT_TEMPLATE  # noqa: E402
-from scripts.proactive_workspace.grader import HINT_SEGMENTS, hint_echoes  # noqa: E402
+from scripts.proactive_workspace.grader import HINT_SEGMENTS, hint_echoes, opens_before_deciding  # noqa: E402
 from scripts.proactive_workspace.harmony import clean_analysis, clean_reply  # noqa: E402
+from scripts.proactive_workspace.scenarios import NOTIFICATION_HINT  # noqa: E402
 from scripts.proactive_workspace.workspace import TOOL_SCHEMAS  # noqa: E402
 
 
@@ -52,8 +53,9 @@ def build_rows(
     reasoning_effort: str,
     hinted: bool = True,
 ) -> list[dict[str, Any]]:
-    """Self-distill rows from the successful episodes, at most ``per_scenario`` per scenario. Rows from unhinted
-    rollouts drop only phrase and quote echoes: a hint word there (``flag``, ``silent``) cannot come from a hint."""
+    """Self-distill rows from the successful episodes, at most ``per_scenario`` per scenario; a notification's row only
+    if it opened the item before deciding. Rows from unhinted rollouts, or hinted with NOTIFICATION_HINT (a process,
+    not an answer), drop only phrase and quote echoes: a hint word there (``flag``, ``silent``) cannot come from it."""
     messages_of = {(t["id"], t["seed"]): t["messages"] for t in transcripts}
     by_scenario: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for grade in grades:
@@ -69,8 +71,11 @@ def build_rows(
             if request["content"].endswith(hint_suffix) != hinted:
                 raise ValueError(f"{scenario_id} seed {grade['seed']}: hinted is {hinted}, the request disagrees")
             request["content"] = request["content"].removesuffix(hint_suffix)
-            echoes = hint_echoes(messages, (*HINT_SEGMENTS, hints[scenario_id]))
-            if any(hinted or not echo.startswith("word:") for echo in echoes):
+            if request["content"].startswith("Notification:") and not opens_before_deciding(messages):
+                continue
+            answer_hint = hinted and hints[scenario_id] != NOTIFICATION_HINT
+            echoes = hint_echoes(messages, (*HINT_SEGMENTS, hints[scenario_id]) if answer_hint else HINT_SEGMENTS)
+            if any(answer_hint or not echo.startswith("word:") for echo in echoes):
                 continue
             rows.append(
                 {

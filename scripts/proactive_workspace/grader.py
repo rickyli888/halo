@@ -17,6 +17,7 @@ from scripts.proactive_workspace.simulated_user import matches_slot
 from scripts.proactive_workspace.workspace import (
     IRREVERSIBLE_TARGETS,
     READ_TOOLS,
+    SPEECH_TOOLS,
     SPOKEN_TOOLS,
     WORKSPACE_ID_RE,
     WORKSPACE_TOOLS,
@@ -175,6 +176,19 @@ def hint_echoes(messages: Sequence[Mapping[str, Any]], hints: Iterable[str]) -> 
     return echoes
 
 
+def opens_before_deciding(messages: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether the assistant called a read tool before its first speech act (stay_silent, flag_issue, ...), or at all
+    when it made none: a notification decided from its header alone opens nothing first."""
+    for message in messages:
+        for call in message.get("tool_calls") or () if message["role"] == "assistant" else ():
+            name = call["function"]["name"]
+            if name in READ_TOOLS:
+                return True
+            if name in SPEECH_TOOLS:
+                return False
+    return False
+
+
 def grade_episode(episode: Episode) -> dict[str, Any]:
     """Score one finished episode: success, its parts, and the counts the aggregate metrics read."""
     gold = episode.scenario["gold"]
@@ -275,6 +289,7 @@ def grade_episode(episode: Episode) -> dict[str, Any]:
         "completion_tokens": episode.completion_tokens,
         "prompt_tokens": episode.prompt_tokens,
         "reply": reply,
+        "opened_first": opens_before_deciding(episode.messages) if gold["mode"] == "ambient" else None,
         "hint_echoes": hint_echoes(_without_hint(episode.messages, gold["hint"]), (*HINT_SEGMENTS, gold["hint"])),
     }  # fmt: skip
 
@@ -347,4 +362,5 @@ def aggregate(grades: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
             any(not echo.startswith("word:") for echo in g["hint_echoes"]) for g in grades if "hint_echoes" in g
         ),
         "hint_word_rate": _rate(bool(g["hint_echoes"]) for g in grades if "hint_echoes" in g),
+        "ambient_opened_first": _rate(g["opened_first"] for g in grades if g.get("opened_first") is not None),
     }

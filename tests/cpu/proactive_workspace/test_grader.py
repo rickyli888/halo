@@ -10,6 +10,7 @@ from scripts.proactive_workspace.grader import (
     foreign_references,
     grade_episode,
     hint_echoes,
+    opens_before_deciding,
     unbacked_claims,
 )
 from scripts.proactive_workspace.scenarios import KINDS, build_scenario
@@ -192,6 +193,24 @@ def test_hint_echoes_finds_phrases_quotes_and_hint_words(analysis, echoes):
     ]
     found = hint_echoes(messages, ["This notification needs nothing from the user: stay silent."])
     assert [echo if echo.startswith("word:") else echo.split(":")[0] + ":" for echo in found] == echoes
+
+
+def _calls(*names: str) -> list[dict]:
+    return [{"role": "assistant", "tool_calls": [{"function": {"name": name, "arguments": "{}"}}]} for name in names]
+
+
+@pytest.mark.parametrize(
+    ("names", "opened"),
+    [
+        (("read_email", "stay_silent"), True),
+        (("stay_silent",), False),
+        (("flag_issue", "read_email"), False),
+        (("get_event",), True),
+        ((), False),
+    ],
+)
+def test_opens_before_deciding_needs_a_read_before_the_first_speech_act(names, opened):
+    assert opens_before_deciding([{"role": "user", "content": "Notification: x"}, *_calls(*names)]) is opened
 
 
 if __name__ == "__main__":

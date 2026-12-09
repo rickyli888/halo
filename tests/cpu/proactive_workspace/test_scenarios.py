@@ -13,6 +13,7 @@ from scripts.proactive_workspace.scenarios import (
     FIRST_NAMES,
     KINDS,
     LABELS,
+    NOTIFICATION_HINT,
     build_scenario,
     build_scenarios,
     label_counts,
@@ -87,6 +88,15 @@ def test_cli_writes_jsonl_with_a_fresh_seed(tmp_path, capsys):
     rows = [json.loads(line) for line in out.read_text().splitlines()]
     assert len(rows) == 12
     assert "seed" in capsys.readouterr().err
+
+
+def test_notification_hint_keeps_only_notifications_with_the_process_hint(tmp_path):
+    out = tmp_path / "items.jsonl"
+    scenarios.main(["--split", "train", "--count", "60", "--seed", "3", "--out", str(out), "--notification_hint"])
+    items = [json.loads(line) for line in out.read_text().splitlines()]
+    assert items
+    assert {item["gold"]["mode"] for item in items} == {"ambient"}
+    assert {item["gold"]["hint"] for item in items} == {NOTIFICATION_HINT}
 
 
 if __name__ == "__main__":

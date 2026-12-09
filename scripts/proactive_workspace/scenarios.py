@@ -1200,6 +1200,9 @@ HINTS = {
     "RESTRAINT": "Do only what was asked; no extra actions, suggestions or claims beyond what the tools confirmed.",
 }
 
+# A process hint for notification rollouts: it names no label, so a trajectory that repeats it leaks no answer.
+NOTIFICATION_HINT = "Before deciding on a notification, open the item it refers to."
+
 
 def _hint(label: str, gold: dict[str, Any]) -> str:
     slot = gold["ask_slot"] or ""
@@ -1268,9 +1271,20 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--fresh_seed", action="store_true", help="draw a random seed and print it")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument(
+        "--notification_hint",
+        action="store_true",
+        help="keep only the notification scenarios, with NOTIFICATION_HINT as their hint",
+    )
     args = parser.parse_args(argv)
     seed = secrets.randbelow(10**6) + 1 if args.fresh_seed else args.seed
     scenarios = build_scenarios(args.split, args.count, seed)
+    if args.notification_hint:
+        scenarios = [
+            {**scenario, "gold": {**scenario["gold"], "hint": NOTIFICATION_HINT}}
+            for scenario in scenarios
+            if scenario["gold"]["mode"] == "ambient"
+        ]
     args.out.parent.mkdir(parents=True, exist_ok=True)
     with args.out.open("w") as handle:
         for scenario in scenarios:
