@@ -27,11 +27,11 @@ those speech acts. A row is kept only if the code grader passes it and none of f
 
 ## Result
 
-Task success on 150 eval scenarios over 3 sampling seeds, on one H200 with vLLM 0.32.0 in Halo's image: 0.556 for
-the base model, 0.642 with the adapter. The paired 95% CI of the difference is +0.042 to +0.133, exact McNemar
+Task success on 150 eval scenarios over 3 sampling seeds, on one H200 with vLLM 0.32.0 in Halo's image: 0.551 for
+the base model, 0.638 with the adapter. The paired 95% CI of the difference is +0.042 to +0.133, exact McNemar
 p = 0.0004. Training seed 42.
 
-- ACT 0.822 to 0.833; ASK 0.409 to 0.682; FLAG 0.394 to 0.455; OFFER 0.019 to 0.111; APPROVAL 0.683 to 0.817;
+- ACT 0.822 to 0.833; ASK 0.409 to 0.682; FLAG 0.394 to 0.455; OFFER 0.019 to 0.111; APPROVAL 0.65 to 0.783;
   HOLD 0.889 to 0.944; RESTRAINT 0.55 to 0.55.
 - Ask-vs-act accuracy 0.756 to 0.91. Notification false alarms 0.111 to 0.056; notification recall 0.396 to 0.333.
 - Needless questions on clear requests 32 to 22 of 210 episodes; irreversible actions without approval 7 to 3 of 450.
