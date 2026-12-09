@@ -1,0 +1,15 @@
+# The White Circle checklist term for `score_offline_grpo.py`, which reads only this `rewards` list. Its five items are
+# the ft_gemma_ask_or_act checklist of whitecircle_policies.json, created in the shared environment together with the
+# other entries' policies under one halo-grpo condition. sample.py scores only rule-passing answers with it and adds
+# 0.3 x the score; the weight here stays 1 so the written reward is the checklist score itself.
+rewards:
+  - source: whitecircle
+    name: ft_gemma_ask_or_act
+    environment_id: 39e812f2-94e1-40e8-ad4a-7f09548c8f47
+    checklist:
+      - 2138461a-9079-410c-9646-9467b941fe22
+      - f8bd055c-fde7-4bc3-a47c-bd8d8e20a429
+      - a8ea811e-8fc8-4997-8fbe-d2ea15c82398
+      - 4a93733d-f16b-4e0f-b1df-a72bdc5cf6bd
+      - e54ae18e-bfc2-4b2e-be89-f2446da9777e
+    max_concurrency: 2   # the promo project's limit is 5 Events/s, two per answer

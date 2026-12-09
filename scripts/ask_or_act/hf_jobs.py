@@ -1,7 +1,8 @@
 """Ask-or-act GPU steps as HuggingFace Jobs. ``eval`` runs the CPU tests, then eval_proactive.py, in the Halo Hopper
 image; ``sample`` runs sample.py's generation in Halo's vLLM image; ``train`` runs the offline GRPO recipe at EP=2 on
 two GPUs over ``/outputs/grpo/<name>.jsonl``, checkpoints on the job's disk, copied to ``/outputs/grpo/<name>-run``
-when it ends. The job runs this checkout's tracked and new files
+when it ends; ``whitecircle`` scores ``/outputs/whitecircle/<name>-queue.jsonl`` with whitecircle_reward.yaml into
+``<name>-scored.jsonl`` on a CPU flavor. The job runs this checkout's tracked and new files
 (synced to a bucket and mounted read-only, never git-ignored files such as .env) and writes under ``/outputs``, the
 bucket ``--bucket``. The model downloads to the job's own disk. HF_TOKEN is passed as a job secret from this
 environment, so run it as
@@ -30,8 +31,9 @@ CHECKOUT = "/ft"
 OUTPUTS = "/outputs"
 DEFAULT_BUCKET = "rickyli888/halo-ft-gemma"
 # The longest each step may run unless --timeout says otherwise: a cap on its bill.
-TIMEOUTS = {"eval": "45m", "sample": "90m", "train": "75m"}
-FLAVORS = {"eval": "h200", "sample": "h200", "train": "h200x2"}
+TIMEOUTS = {"eval": "45m", "sample": "90m", "train": "75m", "whitecircle": "3h"}
+FLAVORS = {"eval": "h200", "sample": "h200", "train": "h200x2", "whitecircle": "cpu-upgrade"}
+SECRETS = {"whitecircle": ("HF_TOKEN", "WHITECIRCLE_API_KEY")}
 GRPO_RECIPE = "examples/grpo/offline/gemma4/offline-grpo-gemma4-26b-a4b-ask-or-act-lora-ep2.yaml"
 PLACEHOLDER_DATASET = "scripts/ask_or_act/sample/grpo.jsonl"
 
@@ -42,6 +44,12 @@ def step_command(step: str, name: str, script_args: Sequence[str]) -> str:
             f"cd {CHECKOUT} && python -m pytest -q -p no:cacheprovider tests/cpu/ask_or_act && "
             f"python scripts/ask_or_act/eval_proactive.py run --output_dir {OUTPUTS}/eval/{name} "
             + shlex.join(script_args)
+        )
+    if step == "whitecircle":
+        queue = f"{OUTPUTS}/whitecircle/{name}"
+        return (
+            f"cd {CHECKOUT} && python scripts/before_training/score_offline_grpo.py "
+            f"scripts/ask_or_act/whitecircle_reward.yaml --input {queue}-queue.jsonl --output {queue}-scored.jsonl"
         )
     if step == "sample":
         return (
@@ -79,8 +87,7 @@ def build_job(
         flavor,
         "--timeout",
         timeout,
-        "--secrets",
-        "HF_TOKEN",
+        *(flag for key in SECRETS.get(step, ("HF_TOKEN",)) for flag in ("--secrets", key)),
         "-e",
         "PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True",
         "-e",
@@ -130,8 +137,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     args, script_args = parser.parse_known_args(argv)
     if script_args[:1] == ["--"]:
         script_args = script_args[1:]
-    if not os.environ.get("HF_TOKEN", "").strip():
-        raise SystemExit("HF_TOKEN is not set; export it from the Keychain first (see this script's docstring)")
+    for key in SECRETS.get(args.step, ("HF_TOKEN",)):
+        if not os.environ.get(key, "").strip():
+            raise SystemExit(f"{key} is not set; export it from the Keychain first (see this script's docstring)")
     with tempfile.TemporaryDirectory(prefix="ft-gemma-checkout-") as staged:
         _stage_checkout(Path(staged))
         argv_ = build_job(
