@@ -2,7 +2,14 @@
 
 import pytest
 
-from scripts.proactive_workspace.harmony import balanced_json, coerce_arguments, parse_completion, resolve_tool_name
+from scripts.proactive_workspace.harmony import (
+    balanced_json,
+    clean_analysis,
+    clean_reply,
+    coerce_arguments,
+    parse_completion,
+    resolve_tool_name,
+)
 from scripts.proactive_workspace.workspace import TOOL_NAMES
 
 
@@ -87,6 +94,36 @@ def test_coerce_arguments_never_raises():
 def test_resolve_tool_name_strips_a_glued_suffix_only_onto_a_declared_name():
     assert resolve_tool_name("list_eventsjson", TOOL_NAMES) == "list_events"
     assert resolve_tool_name("made_up", TOOL_NAMES) == "made_up"
+
+
+@pytest.mark.parametrize(
+    ("text", "clean"),
+    [
+        ("analysisRead the email.assistantanalysis", "Read the email."),
+        ("analysisOne.\n\nassistantanalysisTwo.", "One.\n\nTwo."),
+        ("analysisPlan.assistantcommentaryChecking.", "Plan.\n\nChecking."),
+        ("No headers here.", "No headers here."),
+        ("analysisanalysis: No conflict. Create it.assistant", "No conflict. Create it."),
+        ("analysisanalysis Now draft.assistantanalysisanalysis Done", "Now draft.\n\nDone"),
+        ("analysisanalysisIt failed. Retry.", "It failed. Retry."),
+        ("analysisanalysis6: 7/06? Check.", "6: 7/06? Check."),
+        ("analysisPay it.assistant\n", "Pay it."),
+        ("analysisanalysisOctober 26.assistantassistant", "October 26."),
+        ("analysisRun add_todo.\n\nassistant", "Run add_todo."),
+        ("analysisUse find_contact.\n\nassistantanalysisassistant", "Use find_contact."),
+        ("analysisAnalysis of the email shows a date.", "Analysis of the email shows a date."),
+    ],
+)
+def test_clean_analysis_drops_stripped_harmony_headers(text, clean):
+    assert clean_analysis(text) == clean
+
+
+@pytest.mark.parametrize(
+    ("text", "clean"),
+    [("Booked for October 26.assistant", "Booked for October 26."), ("Ask the assistant", "Ask the assistant")],
+)
+def test_clean_reply_drops_a_glued_header(text, clean):
+    assert clean_reply(text) == clean
 
 
 if __name__ == "__main__":

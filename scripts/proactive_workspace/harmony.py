@@ -19,6 +19,13 @@ CALL_RE = re.compile(r"to=functions\.(?P<name>[A-Za-z0-9_\-]+)")
 FINAL_RE = re.compile(r"(?:^|assistant)final(?P<text>.*)$", re.DOTALL)
 CHANNEL_RE = re.compile(r"<\|channel\|>\s*(?P<channel>\w+)")
 MESSAGE_ENDS = ("<|end|>", "<|call|>", "<|return|>")
+# A harmony-disabled server's reasoning text keeps each analysis message's stripped header: "analysis" first, and
+# "assistantanalysis" (or "assistantcommentary", a preamble) where a later message starts.
+STRIPPED_HEADER_RE = re.compile(r"^analysis|assistant(?:analysis|commentary)")
+# A model shown such history starts writing the word itself ("analysisanalysis: ..."), and a message cut before its
+# next header ends in a bare "assistant".
+GLUED_HEADER_RE = re.compile(r"(?:(?<=\S)|\n\s*|^)(?:assistant)+$")
+REPEATED_HEADER_RE = re.compile(r"^(?:\s*analysis(?![a-z])[:\s]*|\s*analysis(?=analysis))+")
 
 
 def balanced_json(text: str, start: int) -> str | None:
@@ -142,6 +149,21 @@ def _parse_stripped(text: str, tool_names: Sequence[str], completion_tokens: int
         final=None,
         completion_tokens=completion_tokens,
     )
+
+
+def clean_analysis(text: str) -> str:
+    """The analysis a harmony-disabled server returned, without its stripped message headers: its messages joined by
+    blank lines, as the template renders one analysis message."""
+    parts = [
+        GLUED_HEADER_RE.sub("", REPEATED_HEADER_RE.sub("", part).strip()).strip()
+        for part in STRIPPED_HEADER_RE.split(text)
+    ]
+    return "\n\n".join(part for part in parts if part)
+
+
+def clean_reply(text: str) -> str:
+    """A final reply from a harmony-disabled server without a next message's header glued to its end."""
+    return GLUED_HEADER_RE.sub("", text.strip()).strip()
 
 
 def parse_completion(text: str, tool_names: Sequence[str], completion_tokens: int = 0) -> AssistantTurn:

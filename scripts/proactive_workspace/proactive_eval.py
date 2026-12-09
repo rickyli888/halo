@@ -35,7 +35,12 @@ if str(REPO_ROOT) not in sys.path:
 from scripts.proactive_workspace.episode import AssistantTurn, Episode  # noqa: E402
 from scripts.proactive_workspace.general_panel import run_panel  # noqa: E402
 from scripts.proactive_workspace.grader import aggregate, grade_episode  # noqa: E402
-from scripts.proactive_workspace.harmony import coerce_arguments, parse_completion  # noqa: E402
+from scripts.proactive_workspace.harmony import (  # noqa: E402
+    clean_analysis,
+    clean_reply,
+    coerce_arguments,
+    parse_completion,
+)
 from scripts.proactive_workspace.scenarios import LABELS, build_scenarios  # noqa: E402
 from scripts.proactive_workspace.stats import compare_runs  # noqa: E402
 from scripts.proactive_workspace.workspace import TOOL_NAMES, materialize  # noqa: E402
@@ -303,7 +308,7 @@ class OpenAIBackend:
         message = reply["choices"][0]["message"]
         usage = reply.get("usage", {})
         tokens = usage.get("completion_tokens", 0)
-        analysis = message.get("reasoning_content") or message.get("reasoning") or ""
+        analysis = clean_analysis(message.get("reasoning_content") or message.get("reasoning") or "")
         calls = message.get("tool_calls") or []
         if calls:
             function = calls[0]["function"]
@@ -314,7 +319,7 @@ class OpenAIBackend:
                 analysis=analysis, tool_name=turn.tool_name, tool_args=turn.tool_args, final=None,
                 completion_tokens=tokens, malformed=turn.malformed,
             ), usage.get("prompt_tokens", 0)  # fmt: skip
-        content = message.get("content")
+        content = clean_reply(message["content"]) if message.get("content") else message.get("content")
         return AssistantTurn(
             analysis=analysis, tool_name=None, tool_args=None, final=content, completion_tokens=tokens
         ), usage.get("prompt_tokens", 0)

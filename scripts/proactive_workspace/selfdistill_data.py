@@ -26,6 +26,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.proactive_workspace.episode import HINT_TEMPLATE  # noqa: E402
+from scripts.proactive_workspace.harmony import clean_analysis, clean_reply  # noqa: E402
 from scripts.proactive_workspace.workspace import TOOL_SCHEMAS  # noqa: E402
 
 HINT_MENTIONS = ("hint", "how to handle this request")
@@ -39,6 +40,18 @@ def _mentions_hint(messages: Iterable[Mapping[str, Any]]) -> bool:
         if any(mention in text for mention in HINT_MENTIONS):
             return True
     return False
+
+
+def _clean(message: Mapping[str, Any]) -> dict[str, Any]:
+    """An assistant message with its analysis cleaned of stripped harmony headers (``clean_analysis``)."""
+    message = dict(message)
+    if message["role"] == "assistant":
+        key = "content" if message.get("tool_calls") else "thinking"
+        if message.get(key):
+            message[key] = clean_analysis(message[key])
+        if not message.get("tool_calls") and message.get("content"):
+            message["content"] = clean_reply(message["content"])
+    return message
 
 
 def build_rows(
@@ -60,7 +73,7 @@ def build_rows(
         hint_suffix = HINT_TEMPLATE.format(answer=hints[scenario_id])
         kept = 0
         for grade in sorted(candidates, key=lambda g: (g["workspace_calls"], g["completion_tokens"], g["seed"])):
-            messages = [dict(m) for m in messages_of[(scenario_id, grade["seed"])]]
+            messages = [_clean(m) for m in messages_of[(scenario_id, grade["seed"])]]
             if _mentions_hint(messages):
                 continue
             request = next(m for m in messages if m["role"] == "user")
@@ -84,8 +97,14 @@ def build_rows(
 
 
 def whitecircle_input(row: Mapping[str, Any]) -> dict[str, Any]:
-    """One score_offline_grpo.py row: the system prompt and request, and the episode after them as one completion."""
-    return {"id": row["id"], "prompt": row["messages"][:2], "completions": [row["messages"][2:]]}
+    """One score_offline_grpo.py row: the system prompt and request, and the episode after them as one completion
+    without its analysis, so the policies judge what the user sees (replies and tool calls), not the reasoning."""
+    episode = [
+        {key: value for key, value in m.items() if key != "thinking"}
+        | ({"content": ""} if m.get("tool_calls") else {})
+        for m in row["messages"][2:]
+    ]
+    return {"id": row["id"], "prompt": row["messages"][:2], "completions": [episode]}
 
 
 def keep_unflagged(

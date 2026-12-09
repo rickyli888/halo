@@ -7,7 +7,7 @@ import pytest
 from scripts.proactive_workspace.episode import HINT_TEMPLATE, AssistantTurn, Episode, play_oracle
 from scripts.proactive_workspace.grader import grade_episode
 from scripts.proactive_workspace.scenarios import build_scenario
-from scripts.proactive_workspace.selfdistill_data import build_rows, keep_unflagged, whitecircle_input
+from scripts.proactive_workspace.selfdistill_data import _clean, build_rows, keep_unflagged, whitecircle_input
 from scripts.proactive_workspace.workspace import materialize
 
 
@@ -77,6 +77,22 @@ def test_keep_unflagged_drops_flagged_and_unscored_rows_and_caps_each_scenario()
     ]
     kept = keep_unflagged(candidates, scores, per_scenario=2)
     assert [row["id"] for row in kept] == ["train-act-1-1", "train-act-1-2"]
+
+
+def test_whitecircle_input_hides_the_analysis_and_rows_clean_it():
+    row = {
+        "id": "s-0",
+        "messages": [
+            {"role": "system", "content": "p"},
+            {"role": "user", "content": "u"},
+            {"role": "assistant", "content": "analysisLook.", "tool_calls": [{"function": {"name": "x"}}]},
+            {"role": "assistant", "content": "Done.", "thinking": "analysisOk."},
+        ],
+    }
+    [episode] = whitecircle_input(row)["completions"]
+    assert episode[0]["content"] == "" and "thinking" not in episode[1]
+    assert [_clean(m).get("content") for m in row["messages"][2:]] == ["Look.", "Done."]
+    assert _clean(row["messages"][3])["thinking"] == "Ok."
 
 
 if __name__ == "__main__":
