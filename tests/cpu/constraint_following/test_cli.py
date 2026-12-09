@@ -1,6 +1,7 @@
 """The pipeline's command line end to end on files: build, generate from the recorded fixture, score (both answer
 formats, with judgments), SFT acceptance and GRPO groups, with and without faithfulness judgments."""
 
+import hashlib
 import json
 
 import pytest
@@ -222,6 +223,60 @@ def test_generate_dry_run_answers_from_the_fixture_without_a_key(tasks_file, tmp
         (1, fixture["choices"][0]["message"]["content"], 4400),
         (1, fixture["choices"][0]["message"]["content"], 4400),
     ]
+
+
+def test_generate_stops_sending_once_the_answers_cost_the_budget_counting_rows_already_written(tasks_file, tmp_path):
+    out = tmp_path / "answers.jsonl"
+    argv = ["generate", "--tasks", str(tasks_file), "--out", str(out), "--base_url", "https://api.invalid/v1"]
+    argv += ["--model", "m", "--samples", "4", "--workers", "1", "--price", "1,1", "--dry_run"]
+    # Each fixture answer costs (4,400 + 900) tokens at $1 per 1M: $0.0053.
+    cli.main([*argv, "--budget_usd", "0.012"])
+    first = len(cli.read_jsonl(out))
+    cli.main([*argv, "--budget_usd", "0.02"])
+    assert (first, len(cli.read_jsonl(out))) == (3, 4)
+
+
+@pytest.mark.parametrize(
+    ("usage", "cost"),
+    [
+        ({"prompt_tokens": 1_000_000, "completion_tokens": 500_000}, 3.0),
+        ({"prompt_tokens": 1_000_000, "completion_tokens": 500_000, "cost": 0.25}, 0.25),
+        (None, 0.0),
+    ],
+)
+def test_an_answer_costs_the_providers_reported_cost_else_its_tokens(usage, cost):
+    assert cli.answer_cost({"usage": usage}, (1.0, 4.0)) == cost
+
+
+def test_generate_sends_the_system_prompt_and_provider_pins_and_rows_keep_only_the_prompts_hash(
+    tasks_file, tmp_path, monkeypatch
+):
+    sent = []
+    replay_completion = cli._replay_completion
+
+    def recording(request):
+        sent.append(json.loads(request.data))
+        return replay_completion(request)
+
+    monkeypatch.setattr(cli, "_replay_completion", recording)
+    system_prompt = tmp_path / "system.txt"
+    system_prompt.write_text("Check every rule.")
+    out = tmp_path / "answers.jsonl"
+    argv = ["generate", "--tasks", str(tasks_file), "--out", str(out), "--base_url", "https://api.invalid/v1"]
+    argv += ["--model", "m", "--system_prompt", f"@{system_prompt}", "--quantizations", "fp8", "--dry_run"]
+    cli.main([*argv, "--provider_order", "deepinfra/fp8", "nebius/fp8"])
+    rows = cli.read_jsonl(out)
+    assert (
+        {(body["messages"][0]["role"], body["messages"][0]["content"], body["messages"][1]["role"]) for body in sent},
+        [body["provider"] for body in sent][0],
+        {(row["system_prompt_sha256"], row["served_by"]) for row in rows},
+        "Check every rule" in out.read_text(),
+    ) == (
+        {("system", "Check every rule.", "user")},
+        {"order": ["deepinfra/fp8", "nebius/fp8"], "allow_fallbacks": False, "quantizations": ["fp8"]},
+        {(hashlib.sha256(b"Check every rule.").hexdigest(), "DryRunProvider")},
+        False,
+    )
 
 
 def test_generate_without_its_key_stops_naming_where_to_add_it(tasks_file, tmp_path, monkeypatch):

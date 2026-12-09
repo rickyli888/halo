@@ -2,7 +2,8 @@
 
   estimate        the bill: teacher tokens x provider price, judge events, GPU hours (no keys)
   policies        create the faithfulness policies in a White Circle environment          WHITECIRCLE_API_KEY
-  teacher         answers from every teacher whose key is set (OpenRouter, Nebius when NEBIUS_API_KEY appears)
+  teacher         answers from every teacher whose key is set (OpenRouter, Nebius when NEBIUS_API_KEY appears), each
+                  to the tasks no earlier teacher's answer meets every rule of, within --teacher_budget per key
   judge-teacher   White Circle faithfulness of every teacher answer                        WHITECIRCLE_API_KEY
   sft-data        SFT rows: answers meeting every constraint that the judge found faithful
   sft             LoRA SFT on Mini, one GPU                                                 GPU
@@ -35,6 +36,7 @@ a host with Python 3.12 alone.
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import json
 import math
@@ -52,33 +54,50 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from scripts.constraint_following.cli import KEY_SOURCES, read_jsonl, require_api_key, write_jsonl  # noqa: E402
+from scripts.constraint_following import evaluation  # noqa: E402
+from scripts.constraint_following.cli import (  # noqa: E402
+    KEY_SOURCES,
+    answers_by_task,
+    read_jsonl,
+    require_api_key,
+    spent_on,
+    write_jsonl,
+)
+from scripts.constraint_following.tasks import Task  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 SAMPLE_DIR = HERE / "sample"
 POLICIES_PATH = HERE / "faithfulness_policies.json"
+TEACHER_SYSTEM_PROMPT = HERE / "teacher_system_prompt.txt"
 SFT_RECIPE = REPO_ROOT / "examples/sft/inkling2/inkling2-mini-constraints-lora.yaml"
 GRPO_RECIPE = REPO_ROOT / "examples/grpo/offline/inkling2/offline-grpo-inkling2-mini-constraints-lora.yaml"
 BASE_MODEL = "thinkingmachines/Inkling-2-Mini"
 NEBIUS_BASE_URL = "https://api.tokenfactory.nebius.com/v1"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-# USD per million (input, output) tokens, read 2026-12-09 from tokenfactory.nebius.com/api/public/models_info and
-# openrouter.ai/api/v1/models; --price adds or overrides one for another model.
+# USD per million (input, output) tokens, read 2026-12-09 from tokenfactory.nebius.com/api/public/models_info and, for
+# an OpenRouter model, the dearest endpoint its teacher is pinned to (openrouter.ai/api/v1/models/<model>/endpoints);
+# --price adds or overrides one for another model.
 PRICES = {
     "deepseek-ai/DeepSeek-V4-Pro-0813": (1.32, 3.96),
     "z-ai/glm-5.4": (1.40, 4.40),
-    "deepseek/deepseek-v4-pro-0813": (0.30, 4.40),
+    "deepseek/deepseek-v4-pro-0813": (1.32, 3.96),
 }
-# HuggingFace Jobs list prices, USD per hour (`hf jobs hardware`, read 2026-12-09): the GPU steps' h200, the merges'
-# cpu-performance and the API steps' cpu-upgrade (hf_jobs.py).
-H200_USD_PER_HOUR = 5.00
-MERGE_USD_PER_HOUR = 1.90
-CPU_USD_PER_HOUR = 0.03
+# USD the teacher step may spend per key, every teacher it pays for together: the $15 OpenRouter grant less room for
+# the requests in flight when the budget runs out. --teacher_budget KEY=USD adds or overrides one.
+TEACHER_BUDGETS = {"OPENROUTER_API_KEY": 13.0}
+# USD per hour of each kind of step on each platform. HuggingFace Jobs list prices (`hf jobs hardware`, read
+# 2026-12-09): h200 for the GPU steps, cpu-performance for the merges, cpu-upgrade for the API steps (hf_jobs.py).
+# Modal (`modal billing rates`, read 2026-12-09): modal_pipeline.py's functions, B200 at $7.49 plus 8 cores at $0.0473
+# and the reserved 256 GiB at $0.008, which also run the merges, and the CPU one's 8 cores and 128 GiB.
+PLATFORM_USD_PER_HOUR = {
+    "Modal B200": {"gpu": 9.92, "merge": 9.92, "api": 1.40},
+    "HF Jobs h200": {"gpu": 5.00, "merge": 1.90, "api": 0.03},
+}
 # Assumptions of the estimate, each a guess until the first run measures it.
 CHARS_PER_TOKEN = 4.0
 TEACHER_OUTPUT_TOKENS = 1500  # answer plus the teacher's reasoning, which providers bill as output
+TEACHER_PASS_RATE = 0.6  # answers meeting every rule that the judge also finds faithful
 ROLLOUT_TOKENS = 700
-SFT_ACCEPT_RATE = 0.6
 SFT_SECONDS_PER_STEP = 50.0  # the Mini constraints recipe's step (16 packed 8k rows), measured on an H200
 SFT_EPOCHS = 2
 GRPO_SECONDS_PER_COMPLETION = 2.0
@@ -114,15 +133,19 @@ judgments of every answer. Each task row holds the page text it was asked about,
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Teacher:
-    """One OpenAI-compatible endpoint and model that answers the train tasks; ``name`` names its answer file."""
+    """One OpenAI-compatible endpoint and model that answers the train tasks; ``name`` names its answer file. On
+    OpenRouter, ``provider_order`` pins the endpoints that may serve it and ``quantizations`` their weights."""
 
     name: str
     base_url: str
     key: str
     model: str
+    provider_order: tuple[str, ...] = ()
+    quantizations: tuple[str, ...] = ()
 
 
-# Strong open-weight models: Nebius Token Factory's first, so its answers win a task both pass, then OpenRouter's.
+# Strong open-weight models: Nebius Token Factory's first, then OpenRouter's, the cheaper of its two first, each pinned to
+# fp8 endpoints, as the cheapest listed endpoints serve fp4.
 DEFAULT_TEACHERS = (
     Teacher(
         name="nebius-deepseek",
@@ -130,12 +153,21 @@ DEFAULT_TEACHERS = (
         key="NEBIUS_API_KEY",
         model="deepseek-ai/DeepSeek-V4-Pro-0813",
     ),
-    Teacher(name="openrouter-glm", base_url=OPENROUTER_BASE_URL, key="OPENROUTER_API_KEY", model="z-ai/glm-5.4"),
     Teacher(
         name="openrouter-deepseek",
         base_url=OPENROUTER_BASE_URL,
         key="OPENROUTER_API_KEY",
         model="deepseek/deepseek-v4-pro-0813",
+        provider_order=("deepinfra/fp8", "nebius/fp8"),
+        quantizations=("fp8",),
+    ),
+    Teacher(
+        name="openrouter-glm",
+        base_url=OPENROUTER_BASE_URL,
+        key="OPENROUTER_API_KEY",
+        model="z-ai/glm-5.4",
+        provider_order=("z-ai/fp8", "baseten/fp8", "crusoe/fp8"),
+        quantizations=("fp8",),
     ),
 )
 TEACHER_KEYS = tuple(dict.fromkeys(teacher.key for teacher in DEFAULT_TEACHERS))
@@ -150,12 +182,16 @@ class Run:
     dry_run: bool
     teachers: tuple[Teacher, ...]
     teacher_max_tokens: int
+    teacher_budgets: dict[str, float]
+    teacher_system_prompt: str
     whitecircle_environment: str | None
     whitecircle_region: str | None
     grpo_per_document: int
+    grpo_task_limit: int
     replay_share: float
     grpo_samples: int
     eval_samples: int
+    eval_task_limit: int
     rollout_batch_size: int
     rollout_tokens_per_second: float
     hf_namespace: str | None
@@ -284,74 +320,133 @@ def _stable_order(task_id: str) -> str:
     return hashlib.sha256(f"replay:{task_id}".encode()).hexdigest()
 
 
+def _limited(rows: list[dict], limit: int) -> list[dict]:
+    """``rows`` as they are, or past ``limit`` (0: no limit) that many in a stable order, a spread of documents."""
+    if not limit or len(rows) <= limit:
+        return rows
+    return sorted(rows, key=lambda row: hashlib.sha256(f"subset:{row['task_id']}".encode()).hexdigest())[:limit]
+
+
+def _eval_tasks(run: Run, split: str) -> Path:
+    """The ``split`` tasks every eval step reads: the input file, or past ``eval_task_limit`` a fixed subset of it
+    written under the run's ``eval`` directory."""
+    source = run.inputs / f"{split}_tasks.jsonl"
+    rows = read_jsonl(source)
+    kept = _limited(rows, run.eval_task_limit)
+    if kept is rows:
+        return source
+    subset = run.path("eval", f"{split}_tasks.jsonl")
+    write_jsonl(subset, kept)
+    return subset
+
+
 # --- Steps
 
 
+def _teacher_cost_per_task(run: Run, teacher: Teacher, prompt_tokens: float) -> float | None:
+    """USD of one answer at the assumed output length, ``None`` where the model has no known price."""
+    price = run.prices.get(teacher.model)
+    if price is None:
+        return None
+    return (prompt_tokens * price[0] + TEACHER_OUTPUT_TOKENS * price[1]) / 1e6
+
+
 def estimate(run: Run) -> None:
-    """Print the expected bill of every paid step from the task files and the constants above."""
+    """Print the expected bill of every paid step from the task files and the constants above: the teacher cascade
+    within its budgets, the judge's events, and each GPU, merge and API step's hours and cost on every platform."""
     train = read_jsonl(run.inputs / "train_tasks.jsonl")
-    prompt_tokens = sum(len(row["messages"][0]["content"]) for row in train) / CHARS_PER_TOKEN
+    prompt_tokens = sum(len(row["messages"][0]["content"]) for row in train) / CHARS_PER_TOKEN / len(train)
     per_document = len(train) / max(1, len({row["document_id"] for row in train}))
     grpo_tasks = int(len(train) / per_document * run.grpo_per_document)
+    grpo_tasks = min(grpo_tasks, run.grpo_task_limit or grpo_tasks)
     replay_tasks = _replay_count(run, grpo_tasks)
-    eval_tasks = sum(len(read_jsonl(run.inputs / f"{split}_tasks.jsonl")) for split in _eval_splits(run))
-    lines = [f"{len(train)} train tasks, ~{prompt_tokens / len(train):,.0f} prompt tokens each (chars / 4)", ""]
-    total = 0.0
+    eval_tasks = sum(
+        len(_limited(read_jsonl(run.inputs / f"{split}_tasks.jsonl"), run.eval_task_limit))
+        for split in _eval_splits(run)
+    )
+    lines = [
+        f"{len(train)} train tasks, ~{prompt_tokens:,.0f} prompt tokens each (chars / 4), "
+        f"~{TEACHER_OUTPUT_TOKENS} output tokens per teacher answer, {TEACHER_PASS_RATE:.0%} of answers kept",
+        "",
+    ]
+    unsolved = float(len(train))
+    spent: dict[str, float] = {}
     for teacher in run.teachers:
-        name, model = teacher.name, teacher.model
-        price = run.prices.get(model)
-        output_tokens = len(train) * TEACHER_OUTPUT_TOKENS
-        if price is None:
+        name, model, key = teacher.name, teacher.model, teacher.key
+        per_task = _teacher_cost_per_task(run, teacher, prompt_tokens)
+        if per_task is None:
             lines.append(f"teacher {name} {model}: no price known, pass --price {model}=IN,OUT (USD per 1M tokens)")
             continue
-        cost = prompt_tokens / 1e6 * price[0] + output_tokens / 1e6 * price[1]
-        total += cost
+        left = run.teacher_budgets.get(key, math.inf) - spent.get(key, 0.0)
+        answered = max(0.0, min(unsolved, left / per_task))
+        spent[key] = spent.get(key, 0.0) + answered * per_task
+        unsolved -= answered * TEACHER_PASS_RATE
         lines.append(
-            f"teacher {name} {model}: {prompt_tokens / 1e6:.1f}M in x ${price[0]} + {output_tokens / 1e6:.1f}M out x "
-            f"${price[1]} = ${cost:,.2f}"
+            f"teacher {name} {model}: ${per_task:.4f} per task (${per_task * len(train):,.2f} for all); "
+            f"answers {answered:,.0f} of the open tasks for ${answered * per_task:,.2f}"
         )
+    sft_rows = len(train) - unsolved
+    for key, usd in spent.items():
+        budget = run.teacher_budgets.get(key)
+        cap = f" of the ${budget:,.2f} budget" if budget is not None else " (no budget set)"
+        lines.append(f"teacher spend on {key}: ${usd:,.2f}{cap}")
+    lines.append(f"SFT rows: ~{sft_rows:,.0f} of {len(train)} tasks")
     rollouts = (grpo_tasks + replay_tasks) * run.grpo_samples
     eval_rows = eval_tasks * run.eval_samples * 3
     events = 2 * (2 * len(train) + rollouts + eval_rows)
     lines += [
         "",
-        f"White Circle: ~{events:,} events (prompt + answer per judged answer): {2 * len(train):,} teacher answers, "
-        f"{rollouts:,} rollouts ({replay_tasks} of the {grpo_tasks + replay_tasks} prompts replay), {eval_rows:,} eval answers; no public price, check the account's billing",
+        f"White Circle: ~{events:,} events (prompt + answer per judged answer): {2 * len(train):,} teacher answers "
+        f"at most, {rollouts:,} rollouts ({replay_tasks} of the {grpo_tasks + replay_tasks} prompts replay), "
+        f"{eval_rows:,} eval answers; no public price, check the account's billing",
         "",
     ]
-    sft_rows = len(train) * SFT_ACCEPT_RATE
-    sft_steps = math.ceil(sft_rows * (prompt_tokens / len(train) + 700) / 8192 / 16) * SFT_EPOCHS
-    sft_hours = sft_steps * SFT_SECONDS_PER_STEP / 3600 + MODEL_LOAD_HOURS
-    grpo_hours = rollouts * GRPO_KEPT_GROUPS * GRPO_SECONDS_PER_COMPLETION / 3600 + MODEL_LOAD_HOURS
-    job_rows = [
+    sft_steps = math.ceil(sft_rows * (prompt_tokens + ROLLOUT_TOKENS) / 8192 / 16) * SFT_EPOCHS
+    phases = [
+        ("sft", "gpu", sft_steps * SFT_SECONDS_PER_STEP / 3600 + MODEL_LOAD_HOURS, f"{sft_steps} steps"),
+        ("merge-sft + merge-grpo", "merge", 2 * MERGE_HOURS, "two bf16 merges of the 52.8 GB model"),
         (
-            "sft",
-            sft_hours,
-            H200_USD_PER_HOUR,
-            f"{sft_rows:,.0f} rows at {SFT_ACCEPT_RATE:.0%} acceptance, {sft_steps} steps",
-        ),
-        (
-            "merge-sft + merge-grpo",
-            2 * MERGE_HOURS,
-            MERGE_USD_PER_HOUR,
-            "two bf16 merges of the 52.8 GB model, on CPU",
+            "rollouts",
+            "gpu",
+            rollouts * ROLLOUT_TOKENS / (run.rollout_tokens_per_second * 3600) + 2 * MODEL_LOAD_HOURS,
+            f"{rollouts:,} answers x {ROLLOUT_TOKENS} tokens at {run.rollout_tokens_per_second:g} tok/s",
         ),
         (
             "grpo",
-            grpo_hours,
-            H200_USD_PER_HOUR,
+            "gpu",
+            rollouts * GRPO_KEPT_GROUPS * GRPO_SECONDS_PER_COMPLETION / 3600 + MODEL_LOAD_HOURS,
             f"{rollouts * GRPO_KEPT_GROUPS:,.0f} completions at {GRPO_SECONDS_PER_COMPLETION} s",
         ),
+        (
+            "eval",
+            "gpu",
+            eval_rows * ROLLOUT_TOKENS / (run.rollout_tokens_per_second * 3600)
+            + 3 * len(_eval_splits(run)) * MODEL_LOAD_HOURS,
+            f"{eval_rows:,} answers x {ROLLOUT_TOKENS} tokens at {run.rollout_tokens_per_second:g} tok/s",
+        ),
+        ("API steps", "api", 5 * API_STEP_HOURS, "teacher and judge steps, at most"),
     ]
-    for name, rows, loads in (("rollouts", rollouts, 2), ("eval", eval_rows, 3 * len(_eval_splits(run)))):
-        hours = rows * ROLLOUT_TOKENS / (run.rollout_tokens_per_second * 3600) + MODEL_LOAD_HOURS * loads
-        basis = f"{rows:,} answers x {ROLLOUT_TOKENS} tokens at {run.rollout_tokens_per_second:g} tok/s"
-        job_rows.append((name, hours, H200_USD_PER_HOUR, basis))
-    job_rows.append(("API steps", 5 * API_STEP_HOURS, CPU_USD_PER_HOUR, "teacher and judge jobs, at most"))
-    for name, hours, rate, basis in job_rows:
-        total += hours * rate
-        lines.append(f"job {name}: {hours:.1f} h x ${rate:.2f}/h = ${hours * rate:,.2f} ({basis})")
-    lines += ["", f"total without White Circle: ~${total:,.2f}"]
+    platforms = list(PLATFORM_USD_PER_HOUR)
+    lines.append(f"{'phase':<28}{'hours':>7}" + "".join(f"{platform:>15}" for platform in platforms) + "  basis")
+    totals = dict.fromkeys(platforms, 0.0)
+    for name, kind, hours, basis in phases:
+        costs = {platform: hours * PLATFORM_USD_PER_HOUR[platform][kind] for platform in platforms}
+        for platform, cost in costs.items():
+            totals[platform] += cost
+        lines.append(
+            f"job {name:<24}{hours:>7.1f}"
+            + "".join(f"{f'${cost:,.2f}':>15}" for cost in costs.values())
+            + f"  {basis}"
+        )
+    gpu_hours = sum(hours for _, kind, hours, _ in phases if kind == "gpu")
+    lines += [
+        f"{'total':<28}{gpu_hours:>7.1f}"
+        + "".join(f"{f'${total:,.2f}':>15}" for total in totals.values())
+        + "  (hours: GPU steps only)",
+        "",
+        "total with the teachers, without White Circle: "
+        + ", ".join(f"{platform} ~${totals[platform] + sum(spent.values()):,.2f}" for platform in platforms),
+    ]
     print("\n".join(lines))
 
 
@@ -380,15 +475,61 @@ def policies(run: Run) -> None:
     print(f"wrote {term_path}")
 
 
+def _solved_task_ids(teachers: Sequence[Teacher], run: Run, tasks: Sequence[Task]) -> set[str]:
+    """The tasks some answer of ``teachers`` (those that answered) meets every constraint of."""
+    by_id = {task.task_id: task for task in tasks}
+    solved = set()
+    for each in _answered_teachers(dataclasses.replace(run, teachers=tuple(teachers))):
+        for task_id, answers in answers_by_task(run.path("teacher", f"{each.name}.jsonl")).items():
+            if any(
+                answer["response"] is not None
+                and evaluation.constraint_reward(by_id[task_id], answer["response"]) == 1
+                for answer in answers
+            ):
+                solved.add(task_id)
+    return solved
+
+
 def teacher(run: Run) -> None:
-    """Each keyed teacher answers every train task; each row records its provider and model."""
-    for each in _keyed_teachers(run):
+    """Each keyed teacher in turn answers the train tasks no earlier teacher's answer meets every constraint of (the
+    SFT rows keep a task's first such answer, so a later one would go unused), and stops sending once the teachers
+    its key pays for have spent the key's budget. The teachers alone see ``teacher_system_prompt``, and each row
+    records its provider, the endpoint that served it and the prompt's sha256."""
+    keyed = _keyed_teachers(run)
+    rows = read_jsonl(run.inputs / "train_tasks.jsonl")
+    tasks = [Task.from_dict(row) for row in rows]
+    for index, each in enumerate(keyed):
+        earlier = keyed[:index]
+        solved = _solved_task_ids(earlier, run, tasks)
+        open_tasks = run.path("teacher", f"{each.name}.tasks.jsonl")
+        count = write_jsonl(open_tasks, (row for row in rows if row["task_id"] not in solved))
+        print(f"teacher {each.name}: {count} of {len(rows)} tasks without a passing answer")
+        budget_flags: tuple[object, ...] = ()
+        if each.key in run.teacher_budgets:
+            price = run.prices.get(each.model)
+            if price is None:
+                raise SystemExit(f"{each.key} has a budget, so {each.model} needs --price {each.model}=IN,OUT")
+            spent = sum(
+                spent_on(run.path("teacher", f"{other.name}.jsonl"), run.prices[other.model])
+                for other in earlier
+                if other.key == each.key
+            )
+            left = run.teacher_budgets[each.key] - spent
+            if left <= 0:
+                print(f"teacher {each.name}: the {each.key} budget is spent, skipping")
+                continue
+            budget_flags = ("--budget_usd", f"{left:.4f}", "--price", f"{price[0]},{price[1]}")
+        request_flags = (
+            *(("--provider_order", *each.provider_order) if each.provider_order else ()),
+            *(("--quantizations", *each.quantizations) if each.quantizations else ()),
+            *(("--system_prompt", run.teacher_system_prompt) if run.teacher_system_prompt else ()),
+        )
         run.call(
             _python(
                 "scripts/constraint_following/cli.py",
                 "generate",
                 "--tasks",
-                run.inputs / "train_tasks.jsonl",
+                open_tasks,
                 "--out",
                 run.path("teacher", f"{each.name}.jsonl"),
                 "--base_url",
@@ -403,6 +544,8 @@ def teacher(run: Run) -> None:
                 run.teacher_max_tokens,
                 "--temperature",
                 0.6,
+                *budget_flags,
+                *request_flags,
             ),
             kind="replay",
         )
@@ -477,8 +620,8 @@ def merge_sft(run: Run) -> None:
 
 
 def grpo_tasks(run: Run) -> None:
-    """Fresh tasks on the training documents from another seed, so the round samples rules the SFT data did not hold,
-    and the replay tasks: SFT prompts with a verified teacher success, ``replay_share`` of the round's prompts."""
+    """Fresh tasks on the training documents from another seed, so the round samples rules the SFT data did not hold
+    (``grpo_task_limit`` of them at most), and the replay tasks: SFT prompts with a verified teacher success, ``replay_share`` of the round's prompts."""
     tasks = run.path("grpo", "tasks.jsonl")
     run.call(
         _python(
@@ -497,6 +640,8 @@ def grpo_tasks(run: Run) -> None:
         ),
         kind="local",
     )
+    built = read_jsonl(tasks)
+    write_jsonl(tasks, _limited(built, run.grpo_task_limit))
     verified = {row["task_id"] for row in read_jsonl(run.path("sft", "sft.jsonl"))}
     candidates = sorted(
         (row for row in read_jsonl(run.inputs / "train_tasks.jsonl") if row["task_id"] in verified),
@@ -586,7 +731,7 @@ def evaluate(run: Run) -> None:
         for name, model in _eval_models(run).items():
             _rollouts(
                 run,
-                run.inputs / f"{split}_tasks.jsonl",
+                _eval_tasks(run, split),
                 model,
                 run.path("eval", split, f"{name}.jsonl"),
                 samples=run.eval_samples,
@@ -600,7 +745,7 @@ def judge_eval(run: Run) -> None:
         for name in _eval_models(run):
             _judge(
                 run,
-                run.inputs / f"{split}_tasks.jsonl",
+                _eval_tasks(run, split),
                 run.path("eval", split, f"{name}.jsonl"),
                 run.path("judgments", "eval", split, f"{name}.jsonl"),
             )
@@ -626,7 +771,7 @@ def score(run: Run) -> None:
                 "scripts/constraint_following/cli.py",
                 "report",
                 "--tasks",
-                run.inputs / f"{split}_tasks.jsonl",
+                _eval_tasks(run, split),
                 *models,
                 "--ks",
                 *ks,
@@ -699,6 +844,11 @@ def _price(spec: str) -> tuple[str, tuple[float, float]]:
     return model, (float(prompt), float(completion))
 
 
+def _budget(spec: str) -> tuple[str, float]:
+    key, usd = spec.split("=")
+    return key, float(usd)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("step", choices=[*STEPS, "all"], help="one step, or every step in order")
@@ -714,9 +864,26 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--price", action="append", default=[], help="MODEL=IN,OUT USD per 1M tokens for the estimate")
     parser.add_argument("--teacher_max_tokens", type=int, default=8192, help="room for a reasoning teacher's thinking")
+    parser.add_argument(
+        "--teacher_system_prompt",
+        default=f"@{TEACHER_SYSTEM_PROMPT}",
+        help="text, or @file, sent to the teachers only as a system message; rows keep its sha256 ('' sends none)",
+    )
+    parser.add_argument(
+        "--teacher_budget",
+        action="append",
+        default=[],
+        help="KEY_ENV=USD the teachers paid with that key may spend together (default: TEACHER_BUDGETS)",
+    )
     parser.add_argument("--whitecircle_environment", help="the environment the faithfulness policies attach to")
     parser.add_argument("--whitecircle_region", choices=("us", "eu"), help="default: inferred from the key prefix")
     parser.add_argument("--grpo_per_document", type=int, default=1, help="fresh GRPO tasks per training document")
+    parser.add_argument(
+        "--grpo_task_limit",
+        type=int,
+        default=72,
+        help="at most this many fresh GRPO tasks (0: all); sized to the bill",
+    )
     parser.add_argument(
         "--replay_share",
         type=float,
@@ -725,9 +892,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--grpo_samples", type=int, default=8, help="rollouts per GRPO task")
     parser.add_argument("--eval_samples", type=int, default=8, help="answers per eval prompt, for pass@1/4/8")
-    parser.add_argument("--rollout_batch_size", type=int, default=8)
     parser.add_argument(
-        "--rollout_tokens_per_second", type=float, default=150.0, help="the estimate's HF generate throughput"
+        "--eval_task_limit",
+        type=int,
+        default=32,
+        help="at most this many tasks per eval split (0: all); sized to the bill",
+    )
+    parser.add_argument(
+        "--rollout_batch_size",
+        type=int,
+        default=8,
+        help="rows per HF generate call; at --grpo_samples and --eval_samples each batch holds one prompt, unpadded",
+    )
+    parser.add_argument(
+        "--rollout_tokens_per_second",
+        type=float,
+        default=103.5,
+        help="the estimate's HF generate throughput (measured: one B200, batch 8, Mini in bf16)",
     )
     parser.add_argument("--hf_namespace", help="HuggingFace user or org of the uploaded repos")
     parser.add_argument("--public", action="store_true", help="create the HuggingFace repos public")
@@ -750,12 +931,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         if args.teacher
         else DEFAULT_TEACHERS,
         teacher_max_tokens=args.teacher_max_tokens,
+        teacher_budgets={**TEACHER_BUDGETS, **dict(_budget(spec) for spec in args.teacher_budget)},
+        teacher_system_prompt=args.teacher_system_prompt,
         whitecircle_environment=args.whitecircle_environment or ("dry-run-environment" if args.dry_run else None),
         whitecircle_region=args.whitecircle_region,
         grpo_per_document=args.grpo_per_document,
+        grpo_task_limit=args.grpo_task_limit,
         replay_share=args.replay_share,
         grpo_samples=args.grpo_samples,
         eval_samples=args.eval_samples,
+        eval_task_limit=args.eval_task_limit,
         rollout_batch_size=args.rollout_batch_size,
         rollout_tokens_per_second=args.rollout_tokens_per_second,
         hf_namespace=args.hf_namespace or ("dry-run" if args.dry_run else None),

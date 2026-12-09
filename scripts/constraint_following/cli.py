@@ -16,8 +16,8 @@ import sys
 import urllib.parse
 import urllib.request
 from collections import Counter
-from collections.abc import Iterable, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections.abc import Iterable, Mapping, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, as_completed, wait
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -166,6 +166,22 @@ def _replay_completion(request: urllib.request.Request) -> dict:
     return completion
 
 
+def text_or_file(value: str) -> str:
+    """``value``, or the text of the file it names after an ``@``."""
+    return Path(value[1:]).read_text(encoding="utf-8") if value.startswith("@") else value
+
+
+def _provider_routing(args: argparse.Namespace) -> dict:
+    """OpenRouter's ``provider`` preferences: the endpoints in ``--provider_order`` and no others, and only the
+    ``--quantizations`` listed."""
+    routing: dict[str, object] = {}
+    if args.provider_order:
+        routing |= {"order": args.provider_order, "allow_fallbacks": False}
+    if args.quantizations:
+        routing["quantizations"] = args.quantizations
+    return routing
+
+
 def _chat_completion(args: argparse.Namespace, messages: list[dict[str, str]], seed: int) -> dict:
     body = {
         "model": args.model,
@@ -175,6 +191,8 @@ def _chat_completion(args: argparse.Namespace, messages: list[dict[str, str]], s
         "seed": seed,
         **json.loads(args.extra_body),
     }
+    if routing := _provider_routing(args):
+        body["provider"] = {**body.get("provider", {}), **routing}
     headers = {"Content-Type": "application/json"}
     if args.api_key_env and not args.dry_run:
         headers["Authorization"] = f"Bearer {require_api_key(args.api_key_env)}"
@@ -187,46 +205,94 @@ def _chat_completion(args: argparse.Namespace, messages: list[dict[str, str]], s
         return json.load(response)
 
 
+def answer_cost(row: Mapping, price: tuple[float, float]) -> float:
+    """USD of one answer row: the provider's ``usage.cost`` where it reports one, else its prompt and completion
+    tokens (reasoning included) at ``price``, USD per million (input, output) tokens."""
+    usage = row.get("usage") or {}
+    if usage.get("cost") is not None:
+        return float(usage["cost"])
+    return (usage.get("prompt_tokens", 0) * price[0] + usage.get("completion_tokens", 0) * price[1]) / 1e6
+
+
+def spent_on(path: Path, price: tuple[float, float]) -> float:
+    """USD of every answer row already in ``path`` (0 where it does not exist)."""
+    return sum(answer_cost(row, price) for row in read_jsonl(path)) if path.exists() else 0.0
+
+
 def _generate(args: argparse.Namespace) -> None:
     """``--samples`` answers per task from an OpenAI-compatible server (vLLM, SGLang or a hosted API), appended to
-    ``--out`` so a rerun resumes; each request's seed derives from the run seed, the task and the sample index."""
+    ``--out`` so a rerun resumes; each request's seed derives from the run seed, the task and the sample index.
+    Requests go in an order fixed by their seeds, so a ``--budget_usd`` stop leaves a spread of documents answered,
+    at most ``--workers`` at a time: once the rows in ``--out`` cost the budget no new one is sent, and those in flight
+    still land. A ``--system_prompt`` goes into the requests only; each row keeps its sha256."""
     if args.api_key_env and not args.dry_run:
         require_api_key(args.api_key_env)
+    if args.budget_usd is not None and args.price is None:
+        raise SystemExit("--budget_usd needs --price IN,OUT (USD per 1M tokens) to cost answers without usage.cost")
+    price = tuple(map(float, args.price.split(","))) if args.price else (0.0, 0.0)
+    system_prompt = text_or_file(args.system_prompt) if args.system_prompt else None
+    system = [{"role": "system", "content": system_prompt}] if system_prompt else []
+    system_prompt_sha256 = hashlib.sha256(system_prompt.encode()).hexdigest() if system_prompt else None
     pending_tasks = [Task.from_dict(row) for row in read_jsonl(args.tasks)]
     done = {(row["task_id"], row["sample"]) for row in read_jsonl(args.out)} if args.out.exists() else set()
-    requests = [
-        (task, sample)
-        for task in pending_tasks
-        for sample in range(args.samples)
-        if (task.task_id, sample) not in done
-    ]
-    print(f"{len(requests)} requests to send")
 
     def request_seed(task: Task, sample: int) -> int:
         return int(hashlib.sha256(f"{args.seed}:{task.task_id}:{sample}".encode()).hexdigest(), 16) % (2**31)
 
+    requests = sorted(
+        (
+            (task, sample)
+            for task in pending_tasks
+            for sample in range(args.samples)
+            if (task.task_id, sample) not in done
+        ),
+        key=lambda request: request_seed(*request),
+    )
+    spent = spent_on(args.out, price)
+    budget = f", ${spent:.2f} of the ${args.budget_usd:.2f} budget spent" if args.budget_usd is not None else ""
+    print(f"{len(requests)} requests to send{budget}")
+    if args.budget_usd is not None and spent >= args.budget_usd:
+        print("budget reached: sending nothing")
+        return
+
     args.out.parent.mkdir(parents=True, exist_ok=True)
+    queue = iter(requests)
+    in_flight: dict[Future, tuple[Task, int]] = {}
     with ThreadPoolExecutor(max_workers=args.workers) as pool, args.out.open("a", encoding="utf-8") as out:
-        futures = {
-            pool.submit(_chat_completion, args, task.messages(), request_seed(task, sample)): (task, sample)
-            for task, sample in requests
-        }
-        for future in as_completed(futures):
-            task, sample = futures[future]
-            completion = future.result()
-            choice = completion["choices"][0]
-            row = {
-                "task_id": task.task_id,
-                "sample": sample,
-                "seed": request_seed(task, sample),
-                "model": args.model,
-                "provider": args.provider or urllib.parse.urlparse(args.base_url).netloc,
-                "response": choice["message"]["content"],
-                "finish_reason": choice.get("finish_reason"),
-                "usage": completion.get("usage"),
-            }
-            out.write(json.dumps(row, ensure_ascii=False) + "\n")
-            out.flush()
+
+        def send_next() -> None:
+            request = next(queue, None)
+            if request is not None:
+                messages = [*system, *request[0].messages()]
+                in_flight[pool.submit(_chat_completion, args, messages, request_seed(*request))] = request
+
+        for _ in range(args.workers):
+            send_next()
+        while in_flight:
+            finished, _ = wait(in_flight, return_when=FIRST_COMPLETED)
+            for future in finished:
+                task, sample = in_flight.pop(future)
+                completion = future.result()
+                choice = completion["choices"][0]
+                row = {
+                    "task_id": task.task_id,
+                    "sample": sample,
+                    "seed": request_seed(task, sample),
+                    "model": args.model,
+                    "provider": args.provider or urllib.parse.urlparse(args.base_url).netloc,
+                    "served_by": completion.get("provider"),
+                    "system_prompt_sha256": system_prompt_sha256,
+                    "response": choice["message"]["content"],
+                    "finish_reason": choice.get("finish_reason"),
+                    "usage": completion.get("usage"),
+                }
+                out.write(json.dumps(row, ensure_ascii=False) + "\n")
+                out.flush()
+                spent += answer_cost(row, price)
+                if args.budget_usd is None or spent < args.budget_usd:
+                    send_next()
+    if args.budget_usd is not None and spent >= args.budget_usd:
+        print(f"budget reached: ${spent:.2f} of ${args.budget_usd:.2f}, {sum(1 for _ in queue)} requests not sent")
 
 
 def _response_of(row: dict) -> str | None:
@@ -434,6 +500,16 @@ def build_parser() -> argparse.ArgumentParser:
     generate.add_argument(
         "--extra_body", default="{}", help='JSON merged into each request, e.g. {"chat_template_kwargs": {...}}'
     )
+    generate.add_argument(
+        "--system_prompt",
+        help="text, or @file, sent as a system message before each prompt; rows keep its sha256 only",
+    )
+    generate.add_argument(
+        "--provider_order", nargs="+", help="OpenRouter endpoint tags to route to, in order, with no fallback"
+    )
+    generate.add_argument("--quantizations", nargs="+", help="OpenRouter quantizations to route to, e.g. fp8 bf16")
+    generate.add_argument("--budget_usd", type=float, help="send no new request once the answers cost this")
+    generate.add_argument("--price", help="IN,OUT USD per 1M tokens, costing answers whose usage has no cost")
     generate.add_argument("--dry_run", action="store_true", help="answer from the recorded fixture, send nothing")
     generate.set_defaults(handler=_generate)
 

@@ -3,6 +3,7 @@
   "object": "chat.completion",
   "created": 1796083200,
   "model": "dry-run",
+  "provider": "DryRunProvider",
   "choices": [
     {
       "index": 0,
