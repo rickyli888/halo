@@ -375,7 +375,7 @@ def build_parser() -> argparse.ArgumentParser:
     stage = kinds.add_parser("stage-model", help="inside a job: copy a merged model with only its indexed shards")
     stage.add_argument("source", type=Path)
     stage.add_argument("target", type=Path)
-    stage.set_defaults(handler=_stage_model)
+    stage.set_defaults(handler=_stage_model, extra=[])
     return parser
 
 

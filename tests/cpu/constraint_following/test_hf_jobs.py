@@ -135,6 +135,15 @@ def test_staging_keeps_only_the_shards_the_index_names_and_every_other_file(tmp_
     ]
 
 
+def test_the_stage_model_command_line_stages_a_merged_model(tmp_path):
+    source, target = tmp_path / "merged", tmp_path / "model"
+    source.mkdir()
+    (source / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {"a": "model-1.safetensors"}}))
+    (source / "model-1.safetensors").write_text("w")
+    hf_jobs.main(["stage-model", str(source), str(target)])
+    assert sorted(path.name for path in target.iterdir()) == ["model-1.safetensors", "model.safetensors.index.json"]
+
+
 def test_the_command_line_hands_what_follows_the_double_dash_to_the_step():
     args = hf_jobs.build_parser().parse_args(
         [
