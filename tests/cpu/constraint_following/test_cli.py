@@ -123,6 +123,49 @@ def test_sft_shortest_takes_the_shortest_passing_answer_at_the_sampled_effort_wi
     )
 
 
+def test_sft_keeps_several_shortest_completions_per_task_under_the_reasoning_cap(tmp_path):
+    tasks_path, answers, out = tmp_path / "tasks.jsonl", tmp_path / "answers.jsonl", tmp_path / "sft.jsonl"
+    cli.write_jsonl(tasks_path, [rule_task("t").to_dict()])
+    cli.write_jsonl(
+        answers,
+        [
+            {"task_id": "t", "response": "a.", "reasoning": "r" * 50},
+            {"task_id": "t", "response": "the budget passed.", "reasoning": "r" * 5},
+            {"task_id": "t", "response": "the buses arrive today.", "reasoning": "r" * 10},
+            {"task_id": "t", "response": "the city voted.", "reasoning": "r" * 30},
+        ],
+    )
+    cli.main(
+        ["sft", "--tasks", str(tasks_path), "--answers", str(answers), "--out", str(out), "--with_reasoning"]
+        + ["--per_task", "2", "--shortest_completion", "--max_reasoning_chars", "40"]
+    )
+    assert [row["prompt"][-1]["content"] for row in cli.read_jsonl(out)] == [
+        "the budget passed.",
+        "the buses arrive today.",
+    ]
+
+
+def test_sft_skips_tasks_the_policy_already_passes_too_often_but_still_takes_a_teacher_answer(tmp_path):
+    tasks_path, out = tmp_path / "tasks.jsonl", tmp_path / "sft.jsonl"
+    policy, teacher = tmp_path / "policy.jsonl", tmp_path / "teacher.jsonl"
+    cli.write_jsonl(tasks_path, [rule_task(name).to_dict() for name in ("easy", "hard", "unsolved")])
+    cli.write_jsonl(
+        policy,
+        [
+            *({"task_id": "easy", "response": "the budget passed."} for _ in range(4)),
+            {"task_id": "hard", "response": "the budget passed."},
+            *({"task_id": "hard", "response": "The Budget."} for _ in range(3)),
+            *({"task_id": "unsolved", "response": "The Budget."} for _ in range(4)),
+        ],
+    )
+    cli.write_jsonl(teacher, [{"task_id": "unsolved", "response": "the buses arrive."}] * 2)
+    cli.main(
+        ["sft", "--tasks", str(tasks_path), "--answers", str(policy), str(teacher), "--out", str(out)]
+        + ["--max_pass_share", "0.5"]
+    )
+    assert [row["task_id"] for row in cli.read_jsonl(out)] == ["hard", "unsolved"]
+
+
 def test_training_rows_skip_answers_cut_off_at_the_token_limit(tmp_path):
     tasks_path, answers = tmp_path / "tasks.jsonl", tmp_path / "answers.jsonl"
     cli.write_jsonl(tasks_path, [rule_task("t").to_dict()])

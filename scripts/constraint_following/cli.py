@@ -434,33 +434,53 @@ def _reasoning_of(args: argparse.Namespace, answer: Mapping) -> str | None:
     return answer.get("reasoning") if args.with_reasoning else None
 
 
+def _completion_chars(answer: Mapping) -> int:
+    return len(answer["response"]) + len(answer.get("reasoning") or "")
+
+
+def _chosen_answers(args: argparse.Namespace, accepted: Sequence[dict]) -> list[dict]:
+    if args.shortest_completion:
+        return sorted(accepted, key=_completion_chars)[: args.per_task]
+    if args.shortest:
+        return sorted(accepted, key=lambda answer: len(answer["response"]))[: args.per_task]
+    return list(accepted[: args.per_task])
+
+
 def _sft(args: argparse.Namespace) -> None:
-    """Halo SFT rows: per task, an answer that meets every constraint strictly and, given ``--judgments``, that the
-    judge found fully faithful, from the first ``--answers`` file holding one: its first such answer, or with
-    ``--shortest`` its shortest. Only complete answers count (``is_complete``), here and in ``dpo`` and ``grpo``."""
+    """Halo SFT rows: per task, up to ``--per_task`` answers that meet every constraint strictly and, given
+    ``--judgments``, that the judge found fully faithful, from the first ``--answers`` file holding one: its first
+    such answers, or the shortest by reply (``--shortest``) or by reasoning plus reply (``--shortest_completion``).
+    Only complete answers count (``is_complete``), here and in ``dpo`` and ``grpo``. ``--max_pass_share`` skips a
+    task whose answers in the first file, the policy's own samples, pass more often than that share, since training
+    on what the policy already does moves it little; later files (teachers) are not held to it."""
     answer_files = [answers_by_task(path, judgments) for path, judgments in _paired(args.answers, args.judgments)]
     answered = {task_id for answers in answer_files for task_id in answers}
     rows = []
     for row in read_jsonl(args.tasks):
         task = Task.from_dict(row)
-        for answers in answer_files:
+        for index, answers in enumerate(answer_files):
+            samples = answers.get(task.task_id, [])
             accepted = [
                 answer
-                for answer in answers.get(task.task_id, [])
+                for answer in samples
                 if is_complete(answer)
                 and evaluation.constraint_reward(task, answer["response"]) == 1.0
                 and (not args.judgments or answer["faithfulness"] == 1.0)
             ]
+            if index == 0 and samples and len(accepted) / len(samples) > args.max_pass_share:
+                break
+            if args.max_reasoning_chars is not None:
+                accepted = [a for a in accepted if len(a.get("reasoning") or "") <= args.max_reasoning_chars]
             if accepted:
-                chosen = min(accepted, key=lambda answer: len(answer["response"])) if args.shortest else accepted[0]
-                row = sft_row(
-                    task,
-                    chosen["response"],
-                    teacher=chosen.get("model", args.teacher),
-                    reasoning_effort=args.reasoning_effort,
-                    reasoning=_reasoning_of(args, chosen),
-                )
-                rows.append({**row, "provider": chosen.get("provider")})
+                for chosen in _chosen_answers(args, accepted):
+                    row = sft_row(
+                        task,
+                        chosen["response"],
+                        teacher=chosen.get("model", args.teacher),
+                        reasoning_effort=args.reasoning_effort,
+                        reasoning=_reasoning_of(args, chosen),
+                    )
+                    rows.append({**row, "provider": chosen.get("provider")})
                 break
     count = write_jsonl(args.out, rows)
     print(f"accepted {count} of {len(answered)} answered tasks into {args.out}")
@@ -681,6 +701,14 @@ def build_parser() -> argparse.ArgumentParser:
     sft.add_argument("--judgments", type=Path, nargs="+", help="one faithfulness judgments file per --answers file")
     sft.add_argument("--teacher", default="unknown", help="the teacher of answer rows that name no model")
     sft.add_argument("--shortest", action="store_true", help="take a file's shortest passing answer, not its first")
+    sft.add_argument(
+        "--shortest_completion", action="store_true", help="rank passing answers by reasoning plus reply length"
+    )
+    sft.add_argument("--per_task", type=int, default=1, help="passing answers kept per task")
+    sft.add_argument(
+        "--max_pass_share", type=float, default=1.0, help="skip tasks the first file passes more often than this"
+    )
+    sft.add_argument("--max_reasoning_chars", type=int, help="drop passing answers whose reasoning is longer")
     sft.add_argument("--reasoning_effort", default="none", help="the level each row renders at: the sampling one")
     sft.add_argument(
         "--with_reasoning", action="store_true", help="keep each answer row's reasoning in its assistant turn"
