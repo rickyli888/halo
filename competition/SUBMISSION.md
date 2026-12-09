@@ -33,12 +33,12 @@ low: 0.593 for the base model, 0.616 with the adapter. The paired 95% CI of the 
 gain is within noise. Training seed 42.
 
 - Strict per seed: base 0.597, 0.591, 0.591; adapter 0.648, 0.602, 0.597.
-- Loose accuracy 0.665 to 0.682; instruction-level strict 0.91 to 0.906.
+- Loose accuracy 0.665 to 0.682; share of rules met per answer 0.91 to 0.906.
 - Answers cut off at 4,096 tokens with no answer: 2 to 9 of 528.
 - Rule kinds on seed 0: word count 0.8 to 0.873, numbered list 0.875 to 1.0, markdown table 0.842 to 0.877, uppercase
   0.588 to 0.618, bold highlights 0.9 to 0.94, excluded keywords 0.929 to 0.976; quote from document 1.0 to 0.905,
   paragraph count 1.0 to 0.885, no commas 1.0 to 0.929.
-- General panel at seed 0, base vs adapter: GSM8K 0.96 vs 0.96, MMLU 0.91 vs 0.87, IFEval strict 0.84 vs 0.81 and loose 0.86 vs 0.85. None is significant (MMLU McNemar p = 0.125, IFEval strict p = 0.39), but every MMLU change goes against the adapter.
+- General panel at seed 0, base vs adapter: GSM8K 0.96 vs 0.96, MMLU 0.91 vs 0.87, IFEval strict 0.84 vs 0.81 and loose 0.86 vs 0.85. None is significant (MMLU McNemar p = 0.125; IFEval scores two prompts at random, so it moves by a point or two between scorings), but every MMLU change goes against the adapter.
 
 ## How to reproduce
 

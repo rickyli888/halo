@@ -81,20 +81,19 @@ result:
   # and 128k.
   points:
     - {label: "loose prompt-level accuracy, 3 seeds", baseline: 0.665, value: 0.682}
-    - {label: "instruction-level strict accuracy, 3 seeds", baseline: 0.91, value: 0.906}
+    - {label: "strict share of rules met, averaged per answer, 3 seeds", baseline: 0.91, value: 0.906}
     - {label: "share of answers cut off at 4,096 tokens with no answer, 528 per side", baseline: 0.0038, value: 0.017}
-    - {label: "word count rule met, seed 0 (55 rules)", baseline: 0.8, value: 0.873}
-    - {label: "numbered list rule met, seed 0 (24 rules)", baseline: 0.875, value: 1.0}
-    - {label: "markdown table rule met, seed 0 (57 rules)", baseline: 0.842, value: 0.877}
-    - {label: "uppercase rule met, seed 0 (34 rules)", baseline: 0.588, value: 0.618}
-    - {label: "bold highlights rule met, seed 0 (50 rules)", baseline: 0.9, value: 0.94}
-    - {label: "excluded keywords rule met, seed 0 (42 rules)", baseline: 0.929, value: 0.976}
-    - {label: "quote from document rule met, seed 0 (42 rules)", baseline: 1.0, value: 0.905}
-    - {label: "paragraph count rule met, seed 0 (26 rules)", baseline: 1.0, value: 0.885}
-    - {label: "no commas rule met, seed 0 (42 rules)", baseline: 1.0, value: 0.929}
+    - {label: "uppercase rule met, 3 seeds (102 rules)", baseline: 0.608, value: 0.676}
+    - {label: "exclude keywords rule met, 3 seeds (126 rules)", baseline: 0.921, value: 0.976}
+    - {label: "word count rule met, 3 seeds (165 rules)", baseline: 0.8, value: 0.848}
+    - {label: "bold highlights rule met, 3 seeds (150 rules)", baseline: 0.9, value: 0.933}
+    - {label: "include keywords rule met, 3 seeds (177 rules)", baseline: 0.955, value: 0.876}
+    - {label: "no commas rule met, 3 seeds (126 rules)", baseline: 0.976, value: 0.921}
+    - {label: "no digits rule met, 3 seeds (171 rules)", baseline: 0.959, value: 0.924}
+    - {label: "markdown table rule met, 3 seeds (171 rules)", baseline: 0.854, value: 0.819}
     - {label: "general panel GSM8K, 100 test questions, seed 0", baseline: 0.96, value: 0.96}
     - {label: "general panel MMLU, 100 test questions, seed 0 (4 base-only vs 0 adapter-only, McNemar p = 0.125)", baseline: 0.91, value: 0.87}
-    - {label: "general panel IFEval prompt-level strict, 100 prompts, seed 0 (McNemar p = 0.39)", baseline: 0.84, value: 0.81}
+    - {label: "general panel IFEval prompt-level strict, 100 prompts, seed 0 (lm_eval scores two prompts at random)", baseline: 0.84, value: 0.81}
     - {label: "general panel IFEval prompt-level loose, 100 prompts, seed 0", baseline: 0.86, value: 0.85}
 
 # ------------------------------------------------------------------------------------------------------------
