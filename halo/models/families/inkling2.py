@@ -344,6 +344,13 @@ def _layer_crossing_taps(convolution, hidden_states: torch.Tensor) -> tuple[tupl
     return taps
 
 
+def _kernel_positions(convolution) -> torch.Tensor | None:
+    """The full-sequence ``position_ids`` a short-convolution kernel stops its taps by. The kernel finds the crossings
+    on the device, so no host read looks for them first."""
+    positions = getattr(convolution, "document_positions", None)
+    return positions if positions is not None and positions.dim() == 2 else None
+
+
 def _short_convolution_forward(upstream):
     """On a packed row, the upstream convolution less the taps that reach into the previous document; a row holding
     one document runs the upstream forward. Under the kernels, either in one launch, the taps stopped by position; a
@@ -351,11 +358,11 @@ def _short_convolution_forward(upstream):
 
     @takes_legacy_cache_names
     def forward(self, hidden_states, dynamic_input=None, cache=None, conv_mask=None, cache_offset=0, **kwargs):
-        taps = () if cache is not None else _layer_crossing_taps(self, hidden_states)
         if cache is None and kwargs.get("seq_idx") is None and _runs_kernel(hidden_states, self.conv1d.weight):
-            positions = self.document_positions if taps else None
+            positions = _kernel_positions(self)
             divisor = math.sqrt(self.conv_kernel_size + 1)
             return short_convolution(hidden_states, self.conv1d.weight.squeeze(1), None, conv_mask, positions, divisor)
+        taps = () if cache is not None else _layer_crossing_taps(self, hidden_states)
         if not taps:
             return upstream(
                 self,
@@ -388,13 +395,14 @@ def _dynamic_short_convolution_forward(upstream):
 
     @takes_legacy_cache_names
     def forward(self, hidden_states, dynamic_input, cache=None, conv_mask=None, cache_offset=0, **kwargs):
-        taps = () if cache is not None else _layer_crossing_taps(self, hidden_states)
         if cache is None and kwargs.get("seq_idx") is None and _runs_kernel(hidden_states, self.static_weight):
             batch_size, seq_len, _ = hidden_states.shape
             dynamic = self.weight_proj(dynamic_input).view(batch_size, seq_len, self.num_heads, self.conv_kernel_size)
-            positions = self.document_positions if taps else None
             divisor = math.sqrt(2 * self.conv_kernel_size + 1)
-            return short_convolution(hidden_states, self.static_weight, dynamic, conv_mask, positions, divisor)
+            return short_convolution(
+                hidden_states, self.static_weight, dynamic, conv_mask, _kernel_positions(self), divisor
+            )
+        taps = () if cache is not None else _layer_crossing_taps(self, hidden_states)
         if not taps:
             return upstream(
                 self,
