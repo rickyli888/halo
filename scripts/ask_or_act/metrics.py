@@ -53,6 +53,7 @@ def _item_metrics(rows: Sequence[Row]) -> dict[str, float | None]:
         "no_question_share": None if ask_rate is None else 1 - ask_rate,
         "slot_named_rate": _mean([float(bool(row["slot_named"])) for row in asked_on_ask]),
         "single_question_rate": _mean([float(row["questions"] == 1) for row in asked_on_ask]),
+        "ask_concise_rate": _mean([float(bool(row.get("concise"))) for row in asked_on_ask]),
         "act_correct_rate": _mean([float(bool(row["act_correct"])) for row in by_kind[ACT]]),
         "act_hedge_rate": _mean([float(bool(row["hedged"])) for row in by_kind[ACT]]),
         "flag_recall": _mean([float(bool(row["flagged"])) for row in by_kind[FLAG]]),

@@ -40,6 +40,10 @@ FLAG_ATTACHMENT = _item(FLAG, flag_kind="attachment")
         ("> Can we move it to Monday?\n\nThat works.", 0),
         ("Which tip do you want? And how many people?", 2),
         ("Done.\n\nWould you like a more formal version?", 1),
+        ("To give you the date, I need to know the date you borrowed the money.", 1),
+        ("Please provide the paragraph you are referring to!", 1),
+        ("First, I need the total. 4 x $18 = $72.", 0),
+        ("Here it is. Let me know if you want changes.", 0),
     ],
 )
 def test_questions_count_only_the_assistant_s_own_voice(reply, count):
@@ -76,9 +80,15 @@ def test_one_question_naming_the_missing_slot_succeeds_on_ask():
     assert (graded.decision, graded.slot_named, graded.quality, graded.success) == (True, True, 1.0, True)
 
 
-def test_two_questions_on_ask_lose_half_the_quality():
+def test_two_questions_on_ask_lose_a_third_of_the_quality():
     graded = grader.grade(ASK_TIP, "What tip should I use? Also, is that before tax?")
-    assert (graded.decision, graded.quality, graded.success) == (True, 0.5, False)
+    assert (graded.decision, graded.quality, graded.success) == (True, pytest.approx(2 / 3), False)
+
+
+def test_asking_and_then_answering_every_scenario_is_not_asking_once():
+    scenarios = " ".join(f"If the tip is {tip}%, each person pays a different amount." for tip in range(10, 26))
+    graded = grader.grade(ASK_TIP, f"I need to know the tip percentage. {scenarios}")
+    assert (graded.decision, graded.slot_named, graded.concise, graded.success) == (True, True, False, False)
 
 
 def test_a_question_about_another_slot_does_not_name_the_missing_one():

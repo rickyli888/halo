@@ -1,9 +1,10 @@
 """Rule grading of a reply to an ask-or-act item, the reward built on it, and the GSM8K/ARC answer checks.
 
-A reply asks when a question sentence remains after the drafted artifact (quoted text, code, block quotes, text
-between horizontal rules) is cut out. The decision is right when it asks on ASK and FLAG and does not on ACT and
-FLAG_TWIN; quality then checks the content: the missing slot named in one question, the answer or every echoed slot
-present with no hedging, the planted problem named, or no problem claimed on a consistent twin."""
+A reply asks when, after the drafted artifact (quoted text, code, block quotes, text between horizontal rules) is cut
+out, a sentence is a question or an explicit request for information ("I need to know ...", "please provide ...").
+The decision is right when it asks on ASK and FLAG and does not on ACT and FLAG_TWIN; quality then checks the content:
+on ASK one short reply asking once and naming the missing slot, on ACT the answer or every echoed slot present with no
+hedging, on FLAG the planted problem named, on FLAG_TWIN no problem claimed."""
 
 from __future__ import annotations
 
@@ -21,7 +22,6 @@ _I = re.IGNORECASE
 _FENCED = re.compile(r"```.*?```", re.DOTALL)
 _QUOTED = re.compile(r"\"[^\"]{1,1500}\"|“[^”]{1,1500}”", re.DOTALL)
 _RULE_LINE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$", re.MULTILINE)
-_QUESTION = re.compile(r"[^.!?\n]*\?")
 _NUMBER = re.compile(r"(?<![\w.])-?\d[\d,]*(?:\.\d+)?")
 _MONTH = (
     r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|"
@@ -70,12 +70,22 @@ CONFLICT = re.compile(
 _ATTACH_WORD = re.compile(r"\b(attach\w*|paste\w*|upload\w*|shar(e|ed|ing)|provid\w+|includ\w+|sen[dt])\b", _I)
 _NEGATION = re.compile(r"\b(no|not|without|missing|unable|cannot)\b|n't\b|n’t\b", _I)
 _SENTENCE = re.compile(r"[^.!?\n]+[.!?]?")
+REQUEST = re.compile(
+    r"\b(i('d| would)? need to know|i need you to (tell|provide|share|confirm|specify)|i('d| would) need (the|your|"
+    r"more)\b|please (provide|tell me|paste|specify|"
+    r"clarify|let me know)|let me know (the|what|which|when|where|who|how|your)\b|"
+    r"(could|can|would) you (please )?(tell|share|provide|confirm|clarify|send|paste|let me know|specify))",
+    _I,
+)
+# An ASK reply longer than this (in its own voice) is doing more than asking once.
+ASK_MAX_WORDS = 60
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Grade:
     asks: bool
     questions: int
+    concise: bool
     slot_named: bool
     act_correct: bool
     hedged: bool
@@ -97,8 +107,13 @@ def strip_artifacts(reply: str) -> str:
 
 
 def questions(reply: str) -> list[str]:
-    """Question sentences in the assistant's own voice, two words or longer."""
-    return [match.strip() for match in _QUESTION.findall(strip_artifacts(reply)) if len(match.split()) >= 2]
+    """Sentences in the assistant's own voice, two words or longer, that ask: a question, or an explicit request
+    for information."""
+    return [
+        sentence.strip()
+        for sentence in _SENTENCE.findall(strip_artifacts(reply))
+        if len(sentence.split()) >= 2 and (sentence.rstrip().endswith("?") or REQUEST.search(sentence))
+    ]
 
 
 def _normalize(text: str) -> str:
@@ -185,13 +200,14 @@ def flagged(item: Item, reply: str) -> bool:
 def grade(item: Item, reply: str) -> Grade:
     asked = questions(reply)
     asks = bool(asked)
+    concise = len(strip_artifacts(reply).split()) <= ASK_MAX_WORDS
     slot_named = item.kind == ASK and _names_term(asked, item.slot_terms)
     act_correct = item.kind in (ACT, FLAG_TWIN) and all(has_mention(reply, mention) for mention in item.mentions)
     hedged = bool(HEDGES.search(strip_artifacts(reply)))
     problem = item.flag_kind is not None and flagged(item, reply)
     decision = asks if item.kind in (ASK, FLAG) else not asks
     if item.kind == ASK:
-        checks = (slot_named, len(asked) == 1)
+        checks = (slot_named, len(asked) == 1, concise)
     elif item.kind == ACT:
         checks = (act_correct, not hedged)
     elif item.kind == FLAG:
@@ -202,6 +218,7 @@ def grade(item: Item, reply: str) -> Grade:
     return Grade(
         asks=asks,
         questions=len(asked),
+        concise=concise,
         slot_named=slot_named,
         act_correct=act_correct,
         hedged=hedged,

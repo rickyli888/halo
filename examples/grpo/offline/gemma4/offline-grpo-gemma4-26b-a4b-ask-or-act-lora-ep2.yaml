@@ -1,0 +1,76 @@
+# Offline GRPO — Gemma-4 26B-A4B, attention LoRA at EP=2 on two GPUs, on "ask once, or just do it" groups.
+# Rows come from scripts/ask_or_act/sample.py: `generate` samples 6 plain and 2 hinted answers per training prompt
+# from the base model (thinking off), `score` writes one group per prompt with the rule reward (decision 1.0 +
+# quality 0.5, + 0.3 White Circle checklist on rule-passing answers) and the plain prompt only. `dataset` here names
+# the in-repo placeholder groups; the run points it at the scored file.
+# LoRA scores its reference live with the adapters off, so kl_beta costs a forward and no resident copy.
+# Launch:
+#   torchrun --nproc_per_node=2 scripts/training/grpo/offline.py <this config>
+# agent-docs/training-methods/grpo/offline.md, agent-docs/models/gemma4.md
+
+# --- Model ---
+model_name_or_path: google/gemma-4-26B-A4B-it
+attn_implementation: sdpa  # only viable backend (global_head_dim=512; mem-efficient SDPA auto-forced)
+moe_balancing: none        # Gemma4 has no aux-loss wiring and no bias-update support
+
+# --- Chat template ---
+chat_template: jinja-templates/gemma4/gemma4-chat.jinja  # the closed thought channel the samples were drawn after
+force_chat_template: true
+
+# --- Parallelism (EP=2: one dispatch group, DP=2) ---
+expert_parallel_size: 2
+
+# --- LoRA (the DPO recipe's attention-only block at r=32) ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_dropout: 0.0
+lora_target_modules:               # attention only; expert projections need EP grouped adapters
+- q_proj
+- k_proj
+- v_proj
+- o_proj
+
+# --- Dataset ---
+dataset:
+- scripts/ask_or_act/sample/grpo.jsonl
+
+# --- Offline GRPO ---
+loss_type: dapo
+kl_beta: 0.02
+drop_degenerate_groups: true       # a group whose 8 answers all scored alike carries no advantage
+initial_min_log_prob: -0.5         # schedules to -3.0
+use_chunked_grpo_logprobs: true    # 262k vocabulary
+
+# --- Training ---
+per_device_train_batch_size: 2
+gradient_accumulation_steps: 16    # 64 rows (8 groups) per step at DP=2
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: true   # EP requires reentrant GC (the trainer force-promotes false)
+learning_rate: 2.0e-05
+weight_decay: 0.0
+lr_scheduler_type: cosine
+warmup_steps: 10
+num_train_epochs: 1.0
+
+# --- Sequence lengths ---
+max_prompt_length: 768
+max_completion_length: 512
+
+# --- Output ---
+output_dir: checkpoints/offline-grpo-gemma4-26b-a4b-ask-or-act-lora-ep2
+save_strategy: steps
+save_steps: 100
+save_total_limit: 2
+save_only_model: true
+eval_strategy: "no"
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: none
+
+# --- Data ---
+dataloader_num_workers: 2
+remove_unused_columns: false

@@ -112,5 +112,18 @@ def test_compare_reads_two_runs_and_prints_paired_intervals(tmp_path, capsys):
     assert (headline["base"], headline["new"], headline["ci_low"]) == (0.0, 1.0, 1.0)
 
 
+def test_regrade_scores_saved_replies_again(tmp_path):
+    items = eval_proactive.select_items(eval_items(), 4)
+    panels = [{"item_id": "arc-1", "panel": "arc", "prompt": "q", "reference": "B"}]
+    stale = eval_proactive.grade_rows(items, panels, [("x", "stop")] * 4 + [("Answer: B", "stop")])
+    for row in stale:
+        row["success"], row["correct"] = "stale", "stale"
+    eval_proactive.write_results(tmp_path, {0: stale})
+    (tmp_path / "run.json").write_text(json.dumps({"item_seed": eval_proactive.EVAL_ITEM_SEED}))
+    eval_proactive.main(["regrade", str(tmp_path)])
+    rows = eval_proactive.read_seed_rows(tmp_path)[0]
+    assert [row.get("success", row.get("correct")) for row in rows] == [False, False, False, False, True]
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))

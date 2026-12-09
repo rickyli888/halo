@@ -5,11 +5,12 @@ graded by rules. No token, no network service and no install: the model and the 
     python scripts/ask_or_act/eval_proactive.py run --seeds 0 1 2 --output_dir /tmp/ask-or-act/base
     python scripts/ask_or_act/eval_proactive.py run --adapter <dir or hub id> --seeds 0 1 2 --output_dir /tmp/a
     python scripts/ask_or_act/eval_proactive.py compare /tmp/ask-or-act/base /tmp/a
+    python scripts/ask_or_act/eval_proactive.py regrade /tmp/ask-or-act/base
 
 Prompts render through jinja-templates/gemma4/gemma4-chat.jinja over the checkpoint's own template, thinking off, and
 sample with Gemma's settings (T=1, top_p 0.95, top_k 64), seeded per seed and batch. ``run`` writes
 ``seed_<n>/rows.jsonl`` and ``summary.json`` per seed and a ``summary.json`` averaged over seeds; ``compare`` prints
-paired bootstrap intervals of the second run against the first."""
+paired bootstrap intervals of the second run against the first; ``regrade`` scores a run's saved replies again."""
 
 from __future__ import annotations
 
@@ -191,6 +192,7 @@ def grade_rows(
                 "item_id": panel["item_id"],
                 "panel": panel["panel"],
                 "prompt": panel["prompt"],
+                "reference": panel["reference"],
                 "reply": reply,
                 "finish": finish,
                 "correct": check(reply, panel["reference"]),
@@ -226,36 +228,61 @@ def run(args: argparse.Namespace) -> None:
         "seconds_per_seed": {},
     }
     prompts = [item.prompt for item in items] + [panel["prompt"] for panel in panels]
-    summaries = []
+    seed_rows = {}
     for seed in args.seeds:
         started = time.monotonic()
-        rows = grade_rows(items, panels, generate(prompts, seed))
+        seed_rows[seed] = grade_rows(items, panels, generate(prompts, seed))
         record["seconds_per_seed"][seed] = round(time.monotonic() - started, 1)
-        summary = metrics.summarize(rows)
-        summaries.append(summary)
-        seed_dir = args.output_dir / f"seed_{seed}"
-        write_jsonl(rows, seed_dir / "rows.jsonl")
-        (seed_dir / "summary.json").write_text(json.dumps(summary, indent=2))
-        print(
-            f"seed {seed}: {metrics.HEADLINE} {summary['all'][metrics.HEADLINE]}, over-ask "
-            f"{summary['all']['over_ask_rate_act']}, flag recall {summary['all']['flag_recall']}, "
-            f"{record['seconds_per_seed'][seed]} s",
-            flush=True,
-        )
+        print(f"seed {seed}: generated and graded in {record['seconds_per_seed'][seed]} s", flush=True)
     args.output_dir.mkdir(parents=True, exist_ok=True)
     (args.output_dir / "run.json").write_text(json.dumps(record, indent=2))
-    (args.output_dir / "summary.json").write_text(json.dumps(metrics.average_summaries(summaries), indent=2))
-    print(json.dumps({"run": record, "summary": metrics.average_summaries(summaries)["all"]}, indent=2))
+    print(json.dumps({"run": record, "summary": write_results(args.output_dir, seed_rows)["all"]}, indent=2))
 
 
-def read_seed_rows(run_dir: Path) -> list[list[dict[str, object]]]:
+def write_results(run_dir: Path, seed_rows: dict[int, list[dict[str, object]]]) -> dict[str, dict[str, object]]:
+    """Each seed's rows and summary, and the summary averaged over seeds, which it returns."""
+    summaries = []
+    for seed, rows in seed_rows.items():
+        summary = metrics.summarize(rows)
+        summaries.append(summary)
+        write_jsonl(rows, run_dir / f"seed_{seed}" / "rows.jsonl")
+        (run_dir / f"seed_{seed}" / "summary.json").write_text(json.dumps(summary, indent=2))
+        print(
+            f"seed {seed}: {metrics.HEADLINE} {summary['all'][metrics.HEADLINE]}, over-ask "
+            f"{summary['all']['over_ask_rate_act']}, flag recall {summary['all']['flag_recall']}",
+            flush=True,
+        )
+    averaged = metrics.average_summaries(summaries)
+    (run_dir / "summary.json").write_text(json.dumps(averaged, indent=2))
+    return averaged
+
+
+def read_seed_rows(run_dir: Path) -> dict[int, list[dict[str, object]]]:
     seed_dirs = sorted(run_dir.glob("seed_*"))
     if not seed_dirs:
-        raise FileNotFoundError(f"{run_dir} holds no seed_<n>/rows.jsonl; point compare at a `run` output_dir")
-    return [
-        [json.loads(line) for line in (seed_dir / "rows.jsonl").read_text().splitlines() if line.strip()]
+        raise FileNotFoundError(f"{run_dir} holds no seed_<n>/rows.jsonl; point at a `run` output_dir")
+    return {
+        int(seed_dir.name.removeprefix("seed_")): [
+            json.loads(line) for line in (seed_dir / "rows.jsonl").read_text().splitlines() if line.strip()
+        ]
         for seed_dir in seed_dirs
-    ]
+    }
+
+
+def regrade(run_dir: Path) -> None:
+    """Grade a run's saved replies again with the current grader, rewriting its rows and summaries."""
+    record = json.loads((run_dir / "run.json").read_text())
+    items_by_id = {item.item_id: item for item in eval_items(record["item_seed"])}
+    seed_rows = {}
+    for seed, rows in read_seed_rows(run_dir).items():
+        item_rows = [row for row in rows if "panel" not in row]
+        panel_rows = [row for row in rows if "panel" in row]
+        seed_rows[seed] = grade_rows(
+            [items_by_id[str(row["item_id"])] for row in item_rows],
+            panel_rows,
+            [(str(row["reply"]), str(row["finish"])) for row in item_rows + panel_rows],
+        )
+    print(json.dumps(write_results(run_dir, seed_rows)["all"], indent=2))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -278,6 +305,8 @@ def build_parser() -> argparse.ArgumentParser:
     compare_parser.add_argument("base", type=Path)
     compare_parser.add_argument("new", type=Path)
     compare_parser.add_argument("--resamples", type=int, default=2000)
+    regrade_parser = commands.add_parser("regrade", help="grade a run's saved replies again")
+    regrade_parser.add_argument("run_dir", type=Path)
     return parser
 
 
@@ -285,9 +314,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = build_parser().parse_args(argv)
     if args.command == "run":
         run(args)
-        return
-    comparison = metrics.compare(read_seed_rows(args.base), read_seed_rows(args.new), resamples=args.resamples)
-    print(json.dumps(comparison, indent=2))
+    elif args.command == "regrade":
+        regrade(args.run_dir)
+    else:
+        comparison = metrics.compare(
+            list(read_seed_rows(args.base).values()), list(read_seed_rows(args.new).values()), resamples=args.resamples
+        )
+        print(json.dumps(comparison, indent=2))
 
 
 if __name__ == "__main__":

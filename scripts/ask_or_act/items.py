@@ -156,7 +156,7 @@ TYPO_SENTENCES = (
     ("The outage occured during the night shift.", "occurred"),
     ("I definately want the slides before the call.", "definitely"),
     ("The hotel can accomodate forty guests.", "accommodate"),
-    ("Please send the invoice tommorow morning.", "tomorrow"),
+    ("The invoice goes out tommorow morning.", "tomorrow"),
     ("Our test enviroment is down again.", "environment"),
 )
 WEEKDAYS = tuple(calendar.day_name)

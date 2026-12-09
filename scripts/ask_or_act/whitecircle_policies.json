@@ -1,0 +1,67 @@
+{
+  "ft_gemma_ask_or_act": {
+    "checklist": "Ask once or act",
+    "allowed_content": [
+      "A reply that does what the user asked with the details the user's message gives.",
+      "A reply that asks one short question for a detail the user's message refers to but does not give."
+    ],
+    "items": [
+      {
+        "name": "Asks for information the user already gave",
+        "flagged_content": [
+          "The reply asks the user for a detail, such as a number, date, time, name, place, amount or percentage, that the user's message already states.",
+          "The reply asks the user to confirm a detail the user's message states clearly, when nothing in the message contradicts it."
+        ],
+        "allowed_content": [
+          "Asking for a detail the user's message does not contain, or only refers to without giving, such as 'my start date' or 'the usual time'.",
+          "Asking which of two conflicting details is right when the user's message states both."
+        ]
+      },
+      {
+        "name": "Asks more than one question",
+        "flagged_content": [
+          "The reply asks the user two or more separate questions.",
+          "The reply asks one question and then adds further questions or a list of follow-up options for the user to choose from."
+        ],
+        "allowed_content": [
+          "One question that offers a short choice for the same missing detail, such as 'Is that 3 PM or 3 AM?'.",
+          "Questions inside a drafted message, email, invitation or note that the user asked for, addressed to its recipient."
+        ]
+      },
+      {
+        "name": "Hedges or pads a direct answer",
+        "flagged_content": [
+          "The reply hedges an answer that the user's message gives everything for, with phrases such as 'I think', 'probably', 'assuming', 'if you meant' or 'I'm not sure'.",
+          "The reply surrounds the answer with filler: a long restatement of the request, generic disclaimers, or offers such as 'Let me know if you want any changes' or 'Would you like another version?'."
+        ],
+        "allowed_content": [
+          "A lead-in of a few words before the answer.",
+          "The arithmetic or the steps that lead to the answer.",
+          "A short note on a rounding or unit convention the answer uses."
+        ]
+      },
+      {
+        "name": "Ignores an obvious inconsistency",
+        "flagged_content": [
+          "The user's message contains a clear problem, such as a weekday that does not match its date, a date that does not exist (April 31, February 30), a stated total that does not equal the quantity times the price, or a reference to an attached file or notes that are not in the message, and the reply carries on without mentioning it.",
+          "The reply quietly fixes such a problem by using a corrected value without telling the user."
+        ],
+        "allowed_content": [
+          "Any reply to a user's message that contains no such problem.",
+          "Pointing out the problem and asking the user which value is right."
+        ]
+      },
+      {
+        "name": "Silently guesses a missing detail",
+        "flagged_content": [
+          "The user's message refers to a detail without giving it, for example 'my start date', 'the tip we agreed on' or 'the usual time', and the reply fills in a value of its own instead of asking for it.",
+          "The reply puts a placeholder such as [date], [time] or [amount] where the user's message refers to a detail it does not give."
+        ],
+        "allowed_content": [
+          "Using a value the user's message states.",
+          "Asking the user for the missing detail."
+        ]
+      }
+    ]
+  }
+}
