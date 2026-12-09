@@ -1,5 +1,6 @@
 """Recompute scopes shared by an activation checkpoint's two passes, and the gradient-checkpointing enable that
-installs them. A scope makes the pass count an exact recompute signal and lets a layer replay first-pass results. Also
+installs them. A scope makes the pass count an exact recompute signal and lets a layer replay first-pass results,
+within a memory budget for results kept only to save the recompute's work. Also
 the input a reentrant checkpoint needs for its layer's trainable parameters to take a gradient, and the forward
 replacement that keeps a transformers layer checkpointing."""
 
@@ -17,6 +18,9 @@ from torch.utils._pytree import tree_leaves
 from transformers.modeling_layers import GradientCheckpointingLayer
 
 logger = logging.getLogger(__name__)
+
+# The share of a device's memory no result kept for a recompute reaches into, for the allocator's fragmentation.
+_KEEP_MARGIN = 0.05
 
 _local = threading.local()
 
@@ -91,6 +95,26 @@ def in_backward_pass() -> bool:
 def active_recompute_scope() -> RecomputeScope | None:
     stack = _stack()
     return stack[-1] if stack else None
+
+
+def fits_device_memory(device: torch.device, nbytes: int) -> bool:
+    """Whether ``nbytes`` more allocated on CUDA ``device`` stays within its total less a share for fragmentation."""
+    total = torch.cuda.get_device_properties(device).total_memory
+    return torch.cuda.memory_allocated(device) + nbytes <= (1 - _KEEP_MARGIN) * total
+
+
+def replay_slot(owner: object, name: str, nbytes: int, device: torch.device, reserve: int) -> dict | None:
+    """The slot where a training checkpoint's first pass keeps a result of ``nbytes`` that its recompute reads back
+    instead of computing it again; None to compute it in both passes: outside such a checkpoint, off CUDA, and where
+    keeping it would leave less than ``reserve`` bytes of the device free (:func:`fits_device_memory`). Call it in both
+    passes, as the slots pair by call order; the recompute gets None for a result its first pass did not keep."""
+    scope = active_recompute_scope()
+    if scope is None or not scope.grad_enabled or device.type != "cuda":
+        return None
+    slot = scope.slot(owner, name)
+    if scope.is_recompute:
+        return slot or None
+    return slot if fits_device_memory(device, nbytes + reserve) else None
 
 
 def counts_toward_expert_load() -> bool:
