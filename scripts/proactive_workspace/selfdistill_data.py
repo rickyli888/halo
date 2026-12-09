@@ -1,8 +1,14 @@
-"""Turn graded hinted rollouts into self-distillation rows: keep the successful episodes, the fewest workspace calls
-then the fewest tokens per scenario, drop any whose assistant text mentions the hint, and write each conversation
-with the hint taken back out of the request and kept in ``answer`` for the teacher forward.
+"""Turn graded hinted rollouts into self-distillation rows. ``select`` keeps the successful episodes, the fewest
+workspace calls then the fewest tokens per scenario, drops any whose assistant text mentions the hint, takes the hint
+back out of the request (kept in ``answer`` for the teacher forward), and writes the White Circle scoring input
+beside the rows. ``filter`` keeps the rows no White Circle policy flagged, ``--per_scenario`` per scenario.
 
-    python scripts/proactive_workspace/selfdistill_data.py --rollouts rollouts.json --out rows.jsonl --per_scenario 2
+    python scripts/proactive_workspace/selfdistill_data.py select --rollouts eval.json --items train.jsonl \\
+        --out candidates.jsonl --per_scenario 3
+    python scripts/before_training/score_offline_grpo.py scripts/proactive_workspace/whitecircle_reward.yaml \\
+        --input candidates.whitecircle.jsonl --output scored.jsonl
+    python scripts/proactive_workspace/selfdistill_data.py filter --candidates candidates.jsonl \\
+        --scores scored.jsonl --out train.jsonl --per_scenario 2
 """
 
 from __future__ import annotations
@@ -77,29 +83,71 @@ def build_rows(
     return rows
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--rollouts", type=Path, required=True, help="proactive_eval.py --hint --transcripts output")
-    parser.add_argument("--items", type=Path, required=True, help="the scenario JSONL the rollouts played")
-    parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--per_scenario", type=int, default=2)
-    args = parser.parse_args(argv)
-    report = json.loads(args.rollouts.read_text())
-    with args.rollouts.with_suffix(".transcripts.jsonl").open() as handle:
-        transcripts = [json.loads(line) for line in handle]
-    with args.items.open() as handle:
-        hints = {item["id"]: item["gold"]["hint"] for item in map(json.loads, handle)}
-    rows = build_rows(
-        report["grades"],
-        transcripts,
-        hints,
-        per_scenario=args.per_scenario,
-        reasoning_effort=report["config"]["reasoning_effort"],
-    )
-    with args.out.open("w") as handle:
+def whitecircle_input(row: Mapping[str, Any]) -> dict[str, Any]:
+    """One score_offline_grpo.py row: the system prompt and request, and the episode after them as one completion."""
+    return {"id": row["id"], "prompt": row["messages"][:2], "completions": [row["messages"][2:]]}
+
+
+def keep_unflagged(
+    candidates: Sequence[Mapping[str, Any]], scores: Sequence[Mapping[str, Any]], *, per_scenario: int
+) -> list[Mapping[str, Any]]:
+    """The candidates White Circle scored and flagged under no policy (reward 1.0), at most ``per_scenario`` of each
+    scenario in candidate order. A candidate with no score (an unscored completion is dropped) is not kept."""
+    clean = {score["id"] for score in scores if score["rewards"] and score["rewards"][0] == 1.0}
+    kept: list[Mapping[str, Any]] = []
+    per_id: dict[str, int] = defaultdict(int)
+    for row in candidates:
+        scenario_id = row["id"].rsplit("-", 1)[0]
+        if row["id"] in clean and per_id[scenario_id] < per_scenario:
+            per_id[scenario_id] += 1
+            kept.append(row)
+    return kept
+
+
+def _read(path: Path) -> list[dict[str, Any]]:
+    with path.open() as handle:
+        return [json.loads(line) for line in handle if line.strip()]
+
+
+def _write(path: Path, rows: Iterable[Mapping[str, Any]]) -> int:
+    count = 0
+    with path.open("w") as handle:
         for row in rows:
             handle.write(json.dumps(row) + "\n")
-    print(f"wrote {len(rows)} rows from {len(report['grades'])} episodes to {args.out}", file=sys.stderr)
+            count += 1
+    return count
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    select = commands.add_parser("select")
+    select.add_argument("--rollouts", type=Path, required=True, help="proactive_eval.py --hint --transcripts output")
+    select.add_argument("--items", type=Path, required=True, help="the scenario JSONL the rollouts played")
+    select.add_argument("--out", type=Path, required=True)
+    select.add_argument("--per_scenario", type=int, default=3)
+    keep = commands.add_parser("filter")
+    keep.add_argument("--candidates", type=Path, required=True)
+    keep.add_argument("--scores", type=Path, required=True, help="score_offline_grpo.py output")
+    keep.add_argument("--out", type=Path, required=True)
+    keep.add_argument("--per_scenario", type=int, default=2)
+    args = parser.parse_args(argv)
+    if args.command == "select":
+        report = json.loads(args.rollouts.read_text())
+        hints = {item["id"]: item["gold"]["hint"] for item in _read(args.items)}
+        rows = build_rows(
+            report["grades"],
+            _read(args.rollouts.with_suffix(".transcripts.jsonl")),
+            hints,
+            per_scenario=args.per_scenario,
+            reasoning_effort=report["config"]["reasoning_effort"],
+        )
+        _write(args.out, rows)
+        _write(args.out.with_suffix(".whitecircle.jsonl"), map(whitecircle_input, rows))
+        print(f"wrote {len(rows)} candidates from {len(report['grades'])} episodes to {args.out}", file=sys.stderr)
+    else:
+        kept = keep_unflagged(_read(args.candidates), _read(args.scores), per_scenario=args.per_scenario)
+        print(f"kept {_write(args.out, kept)} unflagged rows in {args.out}", file=sys.stderr)
 
 
 if __name__ == "__main__":

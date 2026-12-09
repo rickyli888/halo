@@ -1,0 +1,14 @@
+# The White Circle term over the proactive-workspace policies (whitecircle_policies.json), for
+# scripts/before_training/score_offline_grpo.py: it filters self-distill rows and scores offline-GRPO groups.
+# view: full sends every turn, so the policies judge tool-call arguments too.
+rewards:
+  - source: whitecircle
+    name: proactive_workspace
+    environment_id: 39e812f2-94e1-40e8-ad4a-7f09548c8f47
+    policies:
+      - 7a6e13de-edcf-4631-a5c9-897ec708f35b
+      - 03feed25-db6e-4e99-b6bc-789d71c344e8
+      - 7348eb47-280a-492f-b30a-82ef3cfe32bb
+      - 44e198fb-a4a8-4bdb-a433-c14b0f6721a5
+      - 5f4c5662-482c-4b06-ba8a-d8300a922992
+    view: full

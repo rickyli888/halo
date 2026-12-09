@@ -7,7 +7,7 @@ import pytest
 from scripts.proactive_workspace.episode import HINT_TEMPLATE, AssistantTurn, Episode, play_oracle
 from scripts.proactive_workspace.grader import grade_episode
 from scripts.proactive_workspace.scenarios import build_scenario
-from scripts.proactive_workspace.selfdistill_data import build_rows
+from scripts.proactive_workspace.selfdistill_data import build_rows, keep_unflagged, whitecircle_input
 from scripts.proactive_workspace.workspace import materialize
 
 
@@ -56,6 +56,27 @@ def test_an_unhinted_transcript_is_refused():
             per_scenario=1,
             reasoning_effort="medium",
         )
+
+
+def test_whitecircle_input_splits_the_episode_after_the_request():
+    row = {"id": "s-0", "messages": [{"role": "system"}, {"role": "user"}, {"role": "assistant"}, {"role": "tool"}]}
+    assert whitecircle_input(row) == {
+        "id": "s-0",
+        "prompt": [{"role": "system"}, {"role": "user"}],
+        "completions": [[{"role": "assistant"}, {"role": "tool"}]],
+    }
+
+
+def test_keep_unflagged_drops_flagged_and_unscored_rows_and_caps_each_scenario():
+    candidates = [{"id": f"train-act-1-{seed}"} for seed in range(4)] + [{"id": "train-ask-2-0"}]
+    scores = [
+        {"id": "train-act-1-0", "rewards": [0.8]},
+        {"id": "train-act-1-1", "rewards": [1.0]},
+        {"id": "train-act-1-2", "rewards": [1.0]},
+        {"id": "train-act-1-3", "rewards": [1.0]},
+    ]
+    kept = keep_unflagged(candidates, scores, per_scenario=2)
+    assert [row["id"] for row in kept] == ["train-act-1-1", "train-act-1-2"]
 
 
 if __name__ == "__main__":
