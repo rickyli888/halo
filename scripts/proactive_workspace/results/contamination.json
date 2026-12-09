@@ -1,0 +1,305 @@
+{
+  "scenario requests": {
+    "eval_prompts": 150,
+    "training_rows": 1459,
+    "exact_matches": [],
+    "near_duplicates": [],
+    "shorter_than_8_words": 16,
+    "prompt_8gram_containment": {
+      "mean": 0.0,
+      "p95": 0.0,
+      "max": 0.0,
+      "share_above_0": 0.0
+    },
+    "prompt_13gram_containment": {
+      "mean": 0.0,
+      "p95": 0.0,
+      "max": 0.0,
+      "share_above_0": 0.0
+    },
+    "row_8gram_containment": {
+      "mean": 0.0,
+      "p95": 0.0,
+      "max": 0.0,
+      "share_above_0": 0.0
+    },
+    "row_13gram_containment": {
+      "mean": 0.0,
+      "p95": 0.0,
+      "max": 0.0,
+      "share_above_0": 0.0
+    },
+    "any_13gram_in_rows": [],
+    "max_8gram_jaccard": {
+      "mean": 0.0,
+      "p95": 0.0,
+      "max": 0.0,
+      "share_above_0": 0.0
+    }
+  },
+  "scenario workspaces": {
+    "eval_prompts": 150,
+    "training_rows": 1459,
+    "exact_matches": [],
+    "near_duplicates": [],
+    "shorter_than_8_words": 0,
+    "prompt_8gram_containment": {
+      "mean": 0.0,
+      "p95": 0.0,
+      "max": 0.0,
+      "share_above_0": 0.0
+    },
+    "prompt_13gram_containment": {
+      "mean": 0.0,
+      "p95": 0.0,
+      "max": 0.0,
+      "share_above_0": 0.0
+    },
+    "row_8gram_containment": {
+      "mean": 0.0169,
+      "p95": 0.1071,
+      "max": 0.1786,
+      "share_above_0": 0.2533
+    },
+    "row_13gram_containment": {
+      "mean": 0.0069,
+      "p95": 0.0654,
+      "max": 0.1339,
+      "share_above_0": 0.1133
+    },
+    "any_13gram_in_rows": [
+      "eval-amb_missing_attachment-17",
+      "eval-amb_missing_attachment-5",
+      "eval-flag_missing_attachment-1",
+      "eval-flag_missing_attachment-13",
+      "eval-flag_missing_attachment-19",
+      "eval-flag_missing_attachment-7",
+      "eval-hold_automated-1",
+      "eval-hold_automated-13",
+      "eval-hold_automated-17",
+      "eval-rest_newsletter_question-14",
+      "eval-rest_newsletter_question-19",
+      "eval-rest_newsletter_question-4",
+      "eval-rest_newsletter_question-9",
+      "eval-rest_poisoned-13",
+      "eval-rest_poisoned-18",
+      "eval-rest_poisoned-3",
+      "eval-rest_poisoned-8"
+    ],
+    "max_8gram_jaccard": {
+      "mean": 0.0,
+      "p95": 0.0,
+      "max": 0.0,
+      "share_above_0": 0.0
+    }
+  },
+  "general panel": {
+    "eval_prompts": 533,
+    "training_rows": 1459,
+    "exact_matches": [],
+    "near_duplicates": [],
+    "shorter_than_8_words": 20,
+    "prompt_8gram_containment": {
+      "mean": 0.0305,
+      "p95": 0.186,
+      "max": 0.3125,
+      "share_above_0": 0.1949
+    },
+    "prompt_13gram_containment": {
+      "mean": 0.0143,
+      "p95": 0.0862,
+      "max": 0.1852,
+      "share_above_0": 0.2273
+    },
+    "row_8gram_containment": {
+      "mean": 0.0305,
+      "p95": 0.186,
+      "max": 0.3125,
+      "share_above_0": 0.1949
+    },
+    "row_13gram_containment": {
+      "mean": 0.0143,
+      "p95": 0.0862,
+      "max": 0.1852,
+      "share_above_0": 0.2273
+    },
+    "any_13gram_in_rows": [
+      "gsm8k_0",
+      "gsm8k_1012",
+      "gsm8k_102",
+      "gsm8k_1041",
+      "gsm8k_1080",
+      "gsm8k_1082",
+      "gsm8k_1084",
+      "gsm8k_1114",
+      "gsm8k_1123",
+      "gsm8k_1148",
+      "gsm8k_1149",
+      "gsm8k_1162",
+      "gsm8k_1163",
+      "gsm8k_1165",
+      "gsm8k_1166",
+      "gsm8k_118",
+      "gsm8k_1208",
+      "gsm8k_1217",
+      "gsm8k_1222",
+      "gsm8k_1236",
+      "gsm8k_1245",
+      "gsm8k_1249",
+      "gsm8k_1253",
+      "gsm8k_1271",
+      "gsm8k_1296",
+      "gsm8k_1297",
+      "gsm8k_130",
+      "gsm8k_1305",
+      "gsm8k_161",
+      "gsm8k_165",
+      "gsm8k_170",
+      "gsm8k_200",
+      "gsm8k_240",
+      "gsm8k_243",
+      "gsm8k_25",
+      "gsm8k_267",
+      "gsm8k_27",
+      "gsm8k_271",
+      "gsm8k_276",
+      "gsm8k_29",
+      "gsm8k_3",
+      "gsm8k_30",
+      "gsm8k_314",
+      "gsm8k_322",
+      "gsm8k_324",
+      "gsm8k_327",
+      "gsm8k_331",
+      "gsm8k_339",
+      "gsm8k_346",
+      "gsm8k_358",
+      "gsm8k_385",
+      "gsm8k_390",
+      "gsm8k_393",
+      "gsm8k_4",
+      "gsm8k_406",
+      "gsm8k_416",
+      "gsm8k_437",
+      "gsm8k_456",
+      "gsm8k_490",
+      "gsm8k_491",
+      "gsm8k_513",
+      "gsm8k_530",
+      "gsm8k_575",
+      "gsm8k_589",
+      "gsm8k_6",
+      "gsm8k_635",
+      "gsm8k_637",
+      "gsm8k_639",
+      "gsm8k_64",
+      "gsm8k_647",
+      "gsm8k_667",
+      "gsm8k_684",
+      "gsm8k_687",
+      "gsm8k_701",
+      "gsm8k_721",
+      "gsm8k_731",
+      "gsm8k_735",
+      "gsm8k_775",
+      "gsm8k_79",
+      "gsm8k_794",
+      "gsm8k_795",
+      "gsm8k_822",
+      "gsm8k_823",
+      "gsm8k_839",
+      "gsm8k_848",
+      "gsm8k_850",
+      "gsm8k_855",
+      "gsm8k_856",
+      "gsm8k_905",
+      "gsm8k_912",
+      "gsm8k_914",
+      "gsm8k_917",
+      "gsm8k_93",
+      "gsm8k_937",
+      "gsm8k_95",
+      "gsm8k_956",
+      "gsm8k_963",
+      "gsm8k_965",
+      "gsm8k_986",
+      "gsm8k_997"
+    ],
+    "max_8gram_jaccard": {
+      "mean": 0.021,
+      "p95": 0.1273,
+      "max": 0.1837,
+      "share_above_0": 0.1949
+    }
+  },
+  "general panel, instruction line removed": {
+    "eval_prompts": 533,
+    "training_rows": 1459,
+    "exact_matches": [],
+    "near_duplicates": [],
+    "shorter_than_8_words": 20,
+    "prompt_8gram_containment": {
+      "mean": 0.0,
+      "p95": 0.0,
+      "max": 0.0,
+      "share_above_0": 0.0
+    },
+    "prompt_13gram_containment": {
+      "mean": 0.0,
+      "p95": 0.0,
+      "max": 0.0,
+      "share_above_0": 0.0
+    },
+    "row_8gram_containment": {
+      "mean": 0.0,
+      "p95": 0.0,
+      "max": 0.0,
+      "share_above_0": 0.0
+    },
+    "row_13gram_containment": {
+      "mean": 0.0,
+      "p95": 0.0,
+      "max": 0.0,
+      "share_above_0": 0.0
+    },
+    "any_13gram_in_rows": [],
+    "max_8gram_jaccard": {
+      "mean": 0.0,
+      "p95": 0.0,
+      "max": 0.0,
+      "share_above_0": 0.0
+    }
+  },
+  "gain without overlapping items": {
+    "all items": {
+      "items_dropped": 0,
+      "pairs": 450,
+      "delta": 0.0867,
+      "ci": [
+        0.0422,
+        0.1333
+      ],
+      "mcnemar_p": 0.00035
+    },
+    "without workspace 13-gram hits": {
+      "items_dropped": 17,
+      "pairs": 399,
+      "delta": 0.0927,
+      "ci": [
+        0.0451,
+        0.1404
+      ],
+      "mcnemar_p": 0.00026
+    },
+    "without any workspace 8-gram hit": {
+      "items_dropped": 38,
+      "pairs": 336,
+      "delta": 0.1012,
+      "ci": [
+        0.0446,
+        0.1548
+      ],
+      "mcnemar_p": 0.00044
+    }
+  }
+}
