@@ -2,8 +2,7 @@
 logit at its distance (none at or past the extent), each query's softmax takes its sink logit, a zero-value column, in
 its normalizer, and a query reaches keys from its first key (document start or window edge) to itself. Every batch row
 runs in one launch, tiles the bounds put out of reach are skipped, and no ``[q_len, kv_len]`` plane is built. Every
-output element has one writer, so the gradients repeat bit for bit. A full layer whose rows each hold one document may
-run its far field, the keys at or past the extent, on FA4's causal kernel instead, merged with the band by log-sum-exp."""
+output element has one writer, so the gradients repeat bit for bit; a full layer may run its far field on FA4."""
 
 from __future__ import annotations
 

@@ -2,8 +2,7 @@
 their compact ``[batch, heads, q_len, rel_extent]`` size, the sinks applied from the softmax normalizer, and
 causality, the sliding window, padding and packed documents from each row's first keys. On CUDA in 16 bits the whole
 batch runs on the relative flash kernel (``HALO_INKLING2_RELATIVE_FLASH``), a full layer of unpacked rows with its far
-field on FA4 (``HALO_INKLING2_FAR_FIELD_FLASH``); otherwise compiled FlexAttention runs one block mask per row. A
-KV-cache decode step runs the eager attention."""
+field on FA4 (``HALO_INKLING2_FAR_FIELD_FLASH``); otherwise compiled FlexAttention runs one block mask per row."""
 
 from __future__ import annotations
 
