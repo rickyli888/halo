@@ -13,6 +13,7 @@ import hashlib
 import http.client
 import json
 import os
+import random
 import sys
 import time
 import urllib.error
@@ -480,33 +481,55 @@ def _dpo(args: argparse.Namespace) -> None:
     """Halo preference pairs from the tasks whose sampled answers both pass (meet every constraint strictly) and fail:
     the shortest passing answer is chosen, and the failing answer that meets the most constraints is rejected, the
     one closest in length to the chosen on a tie, so a pair differs in the constraints it breaks more than in
-    length."""
+    length. ``--cut_off_rejected`` adds, per such task, a pair rejecting an answer cut off at the token limit that
+    breaks a constraint (one with no answer text at all would be dropped by the trainer). ``--max_pairs`` keeps every
+    cut-off pair and a seeded draw of the rest."""
     answers = answers_by_task(args.answers)
-    rows = []
+    near_misses, cut_offs = [], []
+
+    def pair(task: Task, chosen: dict, rejected: dict, reward: float, kind: str) -> dict:
+        return {
+            "prompt": task.messages(),
+            "chosen": [assistant_turn(chosen["response"], _reasoning_of(args, chosen))],
+            "rejected": [assistant_turn(rejected["response"], _reasoning_of(args, rejected))],
+            "reasoning_effort": args.reasoning_effort,
+            "task_id": task.task_id,
+            "pair_kind": kind,
+            "rejected_reward": reward,
+            "failed_constraints": round((1 - reward) * len(task.constraints)),
+        }
+
     for row in read_jsonl(args.tasks):
         task = Task.from_dict(row)
-        scored = _scored_answers(task, answers.get(task.task_id, []))
+        task_answers = answers.get(task.task_id, [])
+        scored = _scored_answers(task, task_answers)
         passing = [answer for reward, answer in scored if reward == 1.0]
-        failing = [(reward, answer) for reward, answer in scored if reward < 1.0]
-        if not passing or not failing:
+        if not passing:
             continue
         chosen = min(passing, key=lambda answer: len(answer["response"]))
-        rejected_reward, rejected = max(
-            failing, key=lambda pair: (pair[0], -abs(len(pair[1]["response"]) - len(chosen["response"])))
-        )
-        rows.append(
-            {
-                "prompt": task.messages(),
-                "chosen": [assistant_turn(chosen["response"], _reasoning_of(args, chosen))],
-                "rejected": [assistant_turn(rejected["response"], _reasoning_of(args, rejected))],
-                "reasoning_effort": args.reasoning_effort,
-                "task_id": task.task_id,
-                "rejected_reward": rejected_reward,
-                "failed_constraints": round((1 - rejected_reward) * len(task.constraints)),
-            }
-        )
-    count = write_jsonl(args.out, rows)
-    print(f"wrote {count} pairs of {len(answers)} answered tasks into {args.out}")
+        failing = [(reward, answer) for reward, answer in scored if reward < 1.0]
+        if failing:
+            reward, rejected = max(
+                failing,
+                key=lambda candidate: (candidate[0], -abs(len(candidate[1]["response"]) - len(chosen["response"]))),
+            )
+            near_misses.append(pair(task, chosen, rejected, reward, "near_miss"))
+        if args.cut_off_rejected:
+            cut_off = [
+                (evaluation.constraint_reward(task, answer["response"]), answer)
+                for answer in task_answers
+                if answer.get("finish_reason") == "length" and (answer["response"] or "").strip()
+            ]
+            cut_off = [(reward, answer) for reward, answer in cut_off if reward < 1.0]
+            if cut_off:
+                reward, rejected = max(cut_off, key=lambda candidate: candidate[0])
+                cut_offs.append(pair(task, chosen, rejected, reward, "cut_off"))
+    if args.max_pairs is not None and len(cut_offs) + len(near_misses) > args.max_pairs:
+        drawn = random.Random(args.seed).sample(near_misses, max(args.max_pairs - len(cut_offs), 0))
+        kept = {id(row) for row in drawn}
+        near_misses = [row for row in near_misses if id(row) in kept]
+    count = write_jsonl(args.out, [*cut_offs, *near_misses])
+    print(f"wrote {count} pairs ({len(cut_offs)} cut-off, {len(near_misses)} near-miss) into {args.out}")
 
 
 def _grpo(args: argparse.Namespace) -> None:
@@ -660,6 +683,11 @@ def build_parser() -> argparse.ArgumentParser:
     dpo.add_argument(
         "--with_reasoning", action="store_true", help="keep each answer row's reasoning in its assistant turn"
     )
+    dpo.add_argument(
+        "--cut_off_rejected", action="store_true", help="add pairs rejecting an answer cut off at the token limit"
+    )
+    dpo.add_argument("--max_pairs", type=int, help="keep every cut-off pair and a seeded draw of the near misses")
+    dpo.add_argument("--seed", type=int, default=0)
     dpo.add_argument("--out", type=Path, required=True)
     dpo.set_defaults(handler=_dpo)
 

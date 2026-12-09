@@ -174,6 +174,29 @@ def test_dpo_pairs_the_shortest_pass_with_the_failure_breaking_fewest_constraint
     )
 
 
+def test_dpo_adds_cut_off_pairs_and_keeps_them_under_the_pair_cap(tmp_path):
+    tasks_path, answers, out = tmp_path / "tasks.jsonl", tmp_path / "answers.jsonl", tmp_path / "dpo.jsonl"
+    cli.write_jsonl(tasks_path, [rule_task(name).to_dict() for name in ("a", "b", "c")])
+    rows = []
+    for name in ("a", "b", "c"):
+        rows += [
+            {"task_id": name, "response": "the budget passed.", "finish_reason": "stop"},
+            {"task_id": name, "response": "The budget passed.", "finish_reason": "stop"},
+        ]
+    rows += [
+        {"task_id": "a", "response": "The budget, and then", "finish_reason": "length"},
+        {"task_id": "b", "response": "the budget and", "finish_reason": "length"},
+        {"task_id": "c", "response": None, "finish_reason": "length"},
+    ]
+    cli.write_jsonl(answers, rows)
+    argv = ["dpo", "--tasks", str(tasks_path), "--answers", str(answers), "--out", str(out), "--cut_off_rejected"]
+    cli.main([*argv, "--max_pairs", "2"])
+    written = cli.read_jsonl(out)
+    assert [(row["pair_kind"], row["task_id"], row["rejected"][0]["content"]) for row in written][:1] + [
+        row["pair_kind"] for row in written[1:]
+    ] == [("cut_off", "a", "The budget, and then"), "near_miss"]
+
+
 def test_grpo_adds_the_all_pass_bonus_and_mixed_only_drops_groups_without_a_pass(tmp_path):
     tasks_path, answers, out = tmp_path / "tasks.jsonl", tmp_path / "answers.jsonl", tmp_path / "grpo.jsonl"
     cli.write_jsonl(tasks_path, [rule_task("mixed").to_dict(), rule_task("no_pass").to_dict()])
