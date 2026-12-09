@@ -179,7 +179,7 @@ class ForwardGraphs:
         except RuntimeError as error:  # a capture-unsafe op in the backbone: a host read, a sync, a CPU tensor
             self._failed.add(key)
             torch.cuda.synchronize()
-            logger.warning(f"HALO_FORWARD_GRAPHS: capture failed, this shape runs eagerly: {error}")
+            logger.warning(f"HALO_FORWARD_GRAPHS: capture failed, this shape runs eagerly: {error}", exc_info=True)
             return None
         self._pairs[key] = pair
         logger.info(
