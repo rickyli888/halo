@@ -18,9 +18,10 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.request
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,31 +33,50 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts.proactive_workspace.episode import AssistantTurn, Episode  # noqa: E402
+from scripts.proactive_workspace.general_panel import run_panel  # noqa: E402
 from scripts.proactive_workspace.grader import aggregate, grade_episode  # noqa: E402
-from scripts.proactive_workspace.harmony import parse_completion  # noqa: E402
+from scripts.proactive_workspace.harmony import coerce_arguments, parse_completion  # noqa: E402
 from scripts.proactive_workspace.scenarios import LABELS, build_scenarios  # noqa: E402
 from scripts.proactive_workspace.stats import compare_runs  # noqa: E402
 from scripts.proactive_workspace.workspace import TOOL_NAMES, materialize  # noqa: E402
 
 HARMONY_TEMPLATE = REPO_ROOT / "jinja-templates" / "gpt-oss" / "gpt-oss-harmony.jinja"
 STOP_TOKENS = ("<|return|>", "<|call|>")
+REQUEST_ATTEMPTS = 6  # a 429 or 5xx is retried after 1, 2, 4, 8 and 16 s
 CURRENT_DATE_RE = re.compile(r"Current date: \d{4}-\d{2}-\d{2}")
 
 
+def _hub_file(spec: str, suffix: str = "") -> Path:
+    """A local path, or ``<hf dataset>:<name>`` fetched as the dataset's file ``<name><suffix>``."""
+    path = Path(spec)
+    if path.is_file():
+        return path
+    repo, _, name = spec.rpartition(":")
+    if not repo:
+        raise SystemExit(f"{spec!r} is neither a file nor <hf dataset>:<name>")
+    from huggingface_hub import hf_hub_download  # noqa: PLC0415 - only the hub path needs it
+
+    return Path(hf_hub_download(repo, name + suffix, repo_type="dataset"))
+
+
+def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    with path.open() as handle:
+        return [json.loads(line) for line in handle if line.strip()]
+
+
 def load_items(spec: str) -> list[dict[str, Any]]:
-    """Scenarios from a JSONL path, ``generate:<split>:<count>:<seed>`` or ``<hf dataset>:<split>``."""
-    if Path(spec).is_file():
-        with Path(spec).open() as handle:
-            return [json.loads(line) for line in handle if line.strip()]
+    """Scenarios from ``generate:<split>:<count>:<seed>``, a JSONL path, or ``<hf dataset>:<split>`` (its
+    ``<split>.jsonl``, each row's ``scenario`` column holding one scenario as JSON)."""
     if spec.startswith("generate:"):
         _, split, count, seed = spec.split(":")
         return build_scenarios(split, int(count), int(seed))
-    repo, _, split = spec.rpartition(":")
-    if not repo:
-        raise SystemExit(f"--items {spec!r} is neither a file, generate:<split>:<count>:<seed> nor <dataset>:<split>")
-    import datasets  # noqa: PLC0415 - only the hub path needs it, and the host tests run without it
+    rows = _read_jsonl(_hub_file(spec, ".jsonl"))
+    return [json.loads(row["scenario"]) if "scenario" in row else row for row in rows]
 
-    return [json.loads(row["scenario"]) for row in datasets.load_dataset(repo, split=split)]
+
+def load_panel(spec: str) -> list[dict[str, Any]]:
+    """General-panel items from a JSONL path or ``<hf dataset>:<file>``."""
+    return _read_jsonl(_hub_file(spec))
 
 
 def take_spread(items: Sequence[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
@@ -246,22 +266,40 @@ class OpenAIBackend:
             for m in episode.messages
         ]
 
-    def _request(self, episode: Episode, sampling: SamplingConfig, seed: int) -> tuple[AssistantTurn, int]:
+    def complete(
+        self,
+        messages: Sequence[Mapping[str, Any]],
+        tools: Sequence[Mapping[str, Any]],
+        sampling: SamplingConfig,
+        seed: int,
+    ) -> dict[str, Any]:
+        """One chat completion: the server's reply, its provider counted in ``served_by``."""
         body = {
             "model": self.model,
-            "messages": self._messages(episode),
-            "tools": episode.tools,
+            "messages": list(messages),
             "temperature": sampling.temperature,
             "top_p": sampling.top_p,
             "max_tokens": sampling.max_new_tokens,
             "seed": seed,
             "chat_template_kwargs": {"reasoning_effort": sampling.reasoning_effort},
+            **({"tools": list(tools)} if tools else {}),
             **self.extra_body,
         }
         request = urllib.request.Request(self.url, data=json.dumps(body).encode(), headers=self.headers)
-        with urllib.request.urlopen(request, timeout=600) as response:
-            reply = json.loads(response.read())
+        for attempt in range(REQUEST_ATTEMPTS):
+            try:
+                with urllib.request.urlopen(request, timeout=600) as response:
+                    reply = json.loads(response.read())
+                break
+            except urllib.error.HTTPError as error:
+                if error.code != 429 and error.code < 500 or attempt == REQUEST_ATTEMPTS - 1:
+                    raise
+                time.sleep(2**attempt)
         self.served_by[str(reply.get("provider", "server"))] += 1
+        return reply
+
+    def _request(self, episode: Episode, sampling: SamplingConfig, seed: int) -> tuple[AssistantTurn, int]:
+        reply = self.complete(self._messages(episode), episode.tools, sampling, seed)
         message = reply["choices"][0]["message"]
         usage = reply.get("usage", {})
         tokens = usage.get("completion_tokens", 0)
@@ -280,6 +318,22 @@ class OpenAIBackend:
         return AssistantTurn(
             analysis=analysis, tool_name=None, tool_args=None, final=content, completion_tokens=tokens
         ), usage.get("prompt_tokens", 0)
+
+    def complete_panel(
+        self, items: Sequence[Mapping[str, Any]], sampling: SamplingConfig, seed: int
+    ) -> list[tuple[str | None, dict[str, Any] | None, str | None]]:
+        """Each general-panel item's first tool call (name, arguments) and reply text."""
+
+        def answer(item: Mapping[str, Any]) -> tuple[str | None, dict[str, Any] | None, str | None]:
+            message = self.complete(item["messages"], item["tools"], sampling, seed)["choices"][0]["message"]
+            calls = message.get("tool_calls") or []
+            if not calls:
+                return None, None, message.get("content")
+            function = calls[0]["function"]
+            return function["name"], coerce_arguments(function["arguments"] or "{}"), message.get("content")
+
+        with ThreadPoolExecutor(self.concurrency) as pool:
+            return list(pool.map(answer, items))
 
     def step(
         self, episodes: Sequence[Episode], sampling: SamplingConfig, seed: int
@@ -360,6 +414,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--api_key_env", help="environment variable holding the openai backend's bearer key")
     parser.add_argument("--extra_body", type=json.loads, default={}, help="JSON merged into each openai request")
     parser.add_argument("--reasoning_field", choices=("content", "reasoning"), default="content")
+    parser.add_argument(
+        "--general_panel", help="general_panel.py items (JSONL, or <hf dataset>:<file>) to score too; openai backend"
+    )
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--paired_with", type=Path, help="an earlier --out of the same items and seeds")
     parser.add_argument("--transcripts", action="store_true", help="also write each episode's messages as it finishes")
@@ -432,6 +489,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     if args.paired_with:
         report["comparison"] = compare_runs(json.loads(args.paired_with.read_text())["grades"], report["grades"])
+    if args.general_panel:
+        if not isinstance(backend, OpenAIBackend):
+            raise SystemExit("--general_panel needs --backend openai")
+        panel = load_panel(args.general_panel)
+        report["general_panel"] = run_panel(panel, lambda items: backend.complete_panel(items, sampling, seeds[0]))
+        print(json.dumps({k: report["general_panel"][k] for k in ("items", "accuracy", "accuracy_by_kind")}))
     if isinstance(backend, OpenAIBackend):
         report["served_by"] = dict(backend.served_by)
     args.out.write_text(json.dumps(report, indent=1))
