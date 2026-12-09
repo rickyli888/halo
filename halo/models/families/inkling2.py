@@ -300,6 +300,8 @@ def _decoder_layer_forward(upstream):
 def crossing_taps(position_ids: torch.Tensor, kernel_size: int) -> tuple[tuple[int, torch.Tensor], ...]:
     """Per lag, the tokens of a one-row ``position_ids`` whose tap at that lag reaches into the previous document:
     ``position < lag <= token index``. Empty on a row holding one document."""
+    if getattr(position_ids, _RESTARTS_ATTR, None) is False:
+        return ()
     cache = getattr(position_ids, _CROSSING_TAPS_ATTR, None)
     if cache is None:
         cache = {}
@@ -344,13 +346,6 @@ def _layer_crossing_taps(convolution, hidden_states: torch.Tensor) -> tuple[tupl
     return taps
 
 
-def _kernel_positions(convolution) -> torch.Tensor | None:
-    """The full-sequence ``position_ids`` a short-convolution kernel stops its taps by. The kernel finds the crossings
-    on the device, so no host read looks for them first."""
-    positions = getattr(convolution, "document_positions", None)
-    return positions if positions is not None and positions.dim() == 2 else None
-
-
 def _short_convolution_forward(upstream):
     """On a packed row, the upstream convolution less the taps that reach into the previous document; a row holding
     one document runs the upstream forward. Under the kernels, either in one launch, the taps stopped by position; a
@@ -358,11 +353,11 @@ def _short_convolution_forward(upstream):
 
     @takes_legacy_cache_names
     def forward(self, hidden_states, dynamic_input=None, cache=None, conv_mask=None, cache_offset=0, **kwargs):
+        taps = () if cache is not None else _layer_crossing_taps(self, hidden_states)
         if cache is None and kwargs.get("seq_idx") is None and _runs_kernel(hidden_states, self.conv1d.weight):
-            positions = _kernel_positions(self)
+            positions = self.document_positions if taps else None
             divisor = math.sqrt(self.conv_kernel_size + 1)
             return short_convolution(hidden_states, self.conv1d.weight.squeeze(1), None, conv_mask, positions, divisor)
-        taps = () if cache is not None else _layer_crossing_taps(self, hidden_states)
         if not taps:
             return upstream(
                 self,
@@ -395,14 +390,13 @@ def _dynamic_short_convolution_forward(upstream):
 
     @takes_legacy_cache_names
     def forward(self, hidden_states, dynamic_input, cache=None, conv_mask=None, cache_offset=0, **kwargs):
+        taps = () if cache is not None else _layer_crossing_taps(self, hidden_states)
         if cache is None and kwargs.get("seq_idx") is None and _runs_kernel(hidden_states, self.static_weight):
             batch_size, seq_len, _ = hidden_states.shape
             dynamic = self.weight_proj(dynamic_input).view(batch_size, seq_len, self.num_heads, self.conv_kernel_size)
+            positions = self.document_positions if taps else None
             divisor = math.sqrt(2 * self.conv_kernel_size + 1)
-            return short_convolution(
-                hidden_states, self.static_weight, dynamic, conv_mask, _kernel_positions(self), divisor
-            )
-        taps = () if cache is not None else _layer_crossing_taps(self, hidden_states)
+            return short_convolution(hidden_states, self.static_weight, dynamic, conv_mask, positions, divisor)
         if not taps:
             return upstream(
                 self,
@@ -435,6 +429,31 @@ def _dynamic_short_convolution_forward(upstream):
     return forward
 
 
+def _text_model_forward(upstream):
+    """Without ``position_ids`` and without a cache, the tokens numbered from 0 as upstream numbers them, on a tensor
+    marked as restarting nowhere, so the short convolutions take no host read to look for document starts."""
+
+    @functools.wraps(upstream)
+    def forward(
+        self, input_ids=None, attention_mask=None, position_ids=None, cache=None, inputs_embeds=None, **kwargs
+    ):
+        if position_ids is None and cache is None and kwargs.get("past_key_values") is None:
+            tokens = input_ids if input_ids is not None else inputs_embeds
+            position_ids = torch.arange(tokens.shape[1], device=tokens.device).unsqueeze(0)
+            setattr(position_ids, _RESTARTS_ATTR, False)
+        return upstream(
+            self,
+            input_ids=input_ids,
+            attention_mask=attention_mask,
+            position_ids=position_ids,
+            cache=cache,
+            inputs_embeds=inputs_embeds,
+            **kwargs,
+        )
+
+    return forward
+
+
 _CONVOLUTION_PARAMETERS = ("self", "hidden_states", "dynamic_input", "cache", "conv_mask", "cache_offset", "kwargs")
 
 
@@ -457,6 +476,12 @@ def _patch_module(modeling, prefix: str, decoder_layers: tuple[str, ...]) -> Non
         "log_scaled_l2_clip": cls("LogScaledL2Clip").forward,
         "gated_output_projection": cls("GatedOutputProjection").forward,
     }
+    text_model = cls("TextModel")
+    verify_upstream_parameters(
+        text_model.forward,
+        ("self", "input_ids", "attention_mask", "position_ids", "cache", "inputs_embeds", "use_cache", "kwargs"),
+        "_text_model_forward",
+    )
     verify_upstream_parameters(router.forward, ("self", "hidden_states"), "_router_forward")
     verify_upstream_parameters(
         upstream["relative_distance"], ("inputs_embeds", "cache", "is_sliding"), "_relative_distance_forward"
@@ -486,6 +511,7 @@ def _patch_module(modeling, prefix: str, decoder_layers: tuple[str, ...]) -> Non
     verify_upstream_parameters(
         cls("UnweightedRMSNorm").forward, ("self", "hidden_states"), "_unweighted_rms_norm_forward"
     )
+    text_model.forward = _text_model_forward(text_model.forward)
     patch_layer_forward(router, _router_forward)
     modeling.get_relative_distance = _relative_distance_forward(upstream["relative_distance"])
     patch_layer_forward(cls("BlockAttentionResidual"), _block_attention_residual_forward)
