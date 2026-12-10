@@ -1,12 +1,13 @@
-"""``patch_peft_lora_linear_forward``: PEFT's LoRA ``Linear`` as one autograd node, its output, its input's gradient
-summed with another reader's and its adapter gradients bitwise equal to upstream's three module calls, under grad and
-no-grad, and upstream's forward wherever the fused one does not apply."""
+"""``patch_peft_lora_linear_forward``: PEFT's LoRA ``Linear`` as one autograd node, its output and adapter gradients
+bitwise equal to upstream's three module calls and its input's gradient, summed with another reader's, within rounding,
+under grad and no-grad, and upstream's forward wherever the fused one does not apply."""
 
 import pytest
 import torch
 import torch.nn as nn
 from peft import LoraConfig, get_peft_model
 from peft.tuners.lora.layer import Linear as LoraLinear
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from halo.models import lora_linear
 from halo.models.lora_linear import UPSTREAM_LORA_LINEAR_FORWARD, patch_peft_lora_linear_forward
@@ -64,12 +65,39 @@ def _assert_bitwise(expected, actual):
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("alpha", [32, 12], ids=["power-of-two-scaling", "other-scaling"])
-def test_fused_forward_and_gradients_match_upstream_bitwise(dtype, alpha):
+def test_fused_forward_and_gradients_match_upstream(dtype, alpha):
     model = _model(dtype, alpha=alpha)
     hidden = torch.randn(2, _TOKENS, _WIDTH, generator=torch.Generator().manual_seed(2)).to(dtype)
-    _assert_bitwise(
-        _run(model, UPSTREAM_LORA_LINEAR_FORWARD, hidden), _run(model, lora_linear._lora_linear_forward, hidden)
-    )
+    expected = _run(model, UPSTREAM_LORA_LINEAR_FORWARD, hidden)
+    actual = _run(model, lora_linear._lora_linear_forward, hidden)
+    input_grad, fused_input_grad = expected.pop(1), actual.pop(1)
+    _assert_bitwise(expected, actual)
+    # The terms round at their own magnitude, so an entry that cancels is held to the largest one's.
+    atol = 4 * torch.finfo(dtype).eps * input_grad.abs().max().item()
+    torch.testing.assert_close(fused_input_grad, input_grad, rtol=0.0, atol=atol)
+
+
+class _ArithmeticOps(TorchDispatchMode):
+    """The GEMMs, adds and multiplies run under it, each a launch on CUDA."""
+
+    def __init__(self):
+        super().__init__()
+        self.names = []
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        name = func.overloadpacket.__name__
+        if name in ("mm", "addmm", "addmm_", "add", "add_", "mul", "mul_"):
+            self.names.append(name)
+        return func(*args, **(kwargs or {}))
+
+
+def test_the_backward_is_five_gemms_under_a_power_of_two_scaling(monkeypatch):
+    layer = _model(torch.float32).base_model.model.proj
+    monkeypatch.setattr(LoraLinear, "forward", lora_linear._lora_linear_forward)
+    out = layer(torch.randn(_TOKENS, _WIDTH, requires_grad=True))
+    with _ArithmeticOps() as ops:
+        out.backward(torch.ones_like(out))
+    assert sorted(ops.names) == ["addmm_", "addmm_", "addmm_", "mm", "mm"]
 
 
 def test_fused_no_grad_forward_matches_upstream_bitwise():
