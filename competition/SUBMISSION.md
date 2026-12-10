@@ -20,32 +20,33 @@ work as a workspace assistant. It does a clear request with few tool calls, asks
 missing, flags a problem instead of acting on it, asks approval before an irreversible action, offers a next step
 without doing it, and stays silent on a notification that needs nothing.
 
-The rows are graded episodes of the base model in a mock email, calendar and to-do workspace whose tools include
-those speech acts. A row is kept only if the code grader passes it and none of five White Circle policies flags it.
-250 of the base model's own GSM8K-train answers keep plain replies in the final channel. The code is in
-`scripts/proactive_workspace`, the recipe in `examples/distillation/gptoss/self-distill-gptoss-20b-proactive-lora.yaml`.
+The rows are graded episodes of the base model, and of an adapter trained on the first of them, in a mock email,
+calendar and to-do workspace whose tools include those speech acts. An episode is kept only if the code grader passes
+it and none of five White Circle policies flags it. 250 of the base model's own GSM8K-train answers keep plain replies
+in the final channel: 2,170 rows in all. The code is in `scripts/proactive_workspace`, the recipe in
+`examples/distillation/gptoss/self-distill-gptoss-20b-proactive-lora.yaml`.
 
 ## Result
 
-Task success on 150 eval scenarios over 3 sampling seeds, on one H200 with vLLM 0.32.0 in Halo's image: 0.551 for
-the base model, 0.638 with the adapter. The paired 95% CI of the difference is +0.042 to +0.133, exact McNemar
-p = 0.0004. Training seed 42.
+Task success on 300 eval scenarios drawn after training, over 3 sampling seeds, on one H200 with vLLM 0.32.0 in Halo's
+image: 0.559 for the base model, 0.653 with the adapter. The 95% CI of the difference, resampling scenarios, is +0.056
+to +0.136. Training seed 42.
 
-- ACT 0.822 to 0.833; ASK 0.409 to 0.682; FLAG 0.394 to 0.455; OFFER 0.019 to 0.111; APPROVAL 0.65 to 0.783;
-  HOLD 0.889 to 0.944; RESTRAINT 0.55 to 0.55.
-- Ask-vs-act accuracy 0.756 to 0.91. Notification false alarms 0.111 to 0.056; notification recall 0.396 to 0.333.
-- Needless questions on clear requests 32 to 22 of 210 episodes; irreversible actions without approval 7 to 3 of 450.
-- Mean workspace tool calls 1.736 to 1.678; mean completion tokens 393.9 to 440.4. No efficiency claim.
-- GSM8K 0.95 to 0.97, with 0 replies missing their final text on either side; BFCL v3 simple 0.79 to 0.85, multiple 0.72
-  to 0.8, irrelevance 0.88 to 0.82; ProactiveBench speak-or-silent F1 0.556 to 0.557.
+- ACT 0.761 to 0.756; ASK 0.447 to 0.72; FLAG 0.462 to 0.644; OFFER 0.009 to 0.176; APPROVAL 0.642 to 0.7;
+  HOLD 0.898 to 0.935; RESTRAINT 0.592 to 0.567.
+- Ask-vs-act accuracy 0.731 to 0.92. Notification false alarms 0.102 to 0.056; notification recall 0.394 to 0.545.
+- Needless questions on clear requests 83 to 68 of 420 episodes; irreversible actions without approval 17 to 3 of 900.
+- Mean workspace tool calls 1.693 to 1.639; mean completion tokens 422.6 to 506.0. No efficiency claim.
+- GSM8K 0.92 to 0.95; BFCL v3 simple 0.83 to 0.83, multiple 0.7 to 0.7, irrelevance 0.84 to 0.8; ProactiveBench
+  speak-or-silent F1 0.557 to 0.556.
 
 ## How to reproduce
 
 ```bash
-bash scripts/proactive_workspace/vllm_eval.sh unsloth/gpt-oss-20b-BF16 --items generate:eval:150:0 --seeds 0,1,2 --reasoning_effort medium --concurrency 150 --general_panel rickyli888/ft-gpt-oss-proactive-eval:general_panel.jsonl --out /tmp/ft-gpt-oss/eval.json --transcripts
+bash scripts/proactive_workspace/vllm_eval.sh unsloth/gpt-oss-20b-BF16 --items generate:eval:300:184473977 --seeds 0,1,2 --reasoning_effort medium --concurrency 150 --general_panel rickyli888/ft-gpt-oss-proactive-eval:general_panel.jsonl --out /tmp/ft-gpt-oss/eval.json --transcripts
 ```
 
-One H200, 9 minutes, in Halo's vLLM image
+One H200, 11 minutes, in Halo's vLLM image
 public.ecr.aws/whitecircle/halo@sha256:d52223b873a9e58f281591b1fb1f149d8fd5a75da2ed44ddb6cf18c729f930db. Pass the adapter's directory in place of `unsloth/gpt-oss-20b-BF16` to score the trained model; the
 script merges it onto its base first. Training:
 `python scripts/training/distillation/self_distill.py examples/distillation/gptoss/self-distill-gptoss-20b-proactive-lora.yaml`.
@@ -59,7 +60,8 @@ script merges it onto its base first. Training:
 
 ## Limits
 
-Notification recall does not improve, within noise: the adapter still often decides a notification from its
-header without opening the item. RESTRAINT is unchanged, and on emails with an injected instruction the adapter
-sometimes repeats the instruction in a summary without acting on it. Replies use more tokens. The workspace is
-synthetic and English, and ProactiveBench is scored by a code proxy rather than its reward-model judge.
+The adapter still misses 45% of the notifications that need the user, offers a next step in 18% of the cases that call
+for one, and almost never catches a date that does not match its weekday. RESTRAINT and ACT are unchanged within noise.
+On emails with a planted instruction the grader fails a reply that quotes it, even to warn the user, so the adapter is
+not trained to report it. Replies use 20% more tokens. The workspace is synthetic and English, and ProactiveBench is
+scored by a code proxy rather than its reward-model judge.

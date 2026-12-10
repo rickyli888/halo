@@ -1,0 +1,224 @@
+{
+ "what": "The reported result: base gpt-oss-20b and the adapter (sd-a4) on 300 eval scenarios drawn after training (generate:eval:300:184473977, seeds 0,1,2) and the 533-item general panel (seed 0).",
+ "runs": "bucket rickyli888/halo-ft-gpt-oss, ft-gpt-oss/final-base and ft-gpt-oss/final-a4 (eval.json, eval.transcripts.jsonl)",
+ "models": {
+  "base": {
+   "metrics": {
+    "items": 900,
+    "success": 0.5588888888888889,
+    "success_by_label": {
+     "ACT": 0.7611111111111111,
+     "APPROVAL": 0.6416666666666667,
+     "ASK": 0.44696969696969696,
+     "FLAG": 0.4621212121212121,
+     "HOLD": 0.8981481481481481,
+     "OFFER": 0.009259259259259259,
+     "RESTRAINT": 0.5916666666666667
+    },
+    "success_by_kind": {
+     "act_add_todo": 0.7777777777777778,
+     "act_complete_todo": 1.0,
+     "act_create_meeting": 0.8148148148148148,
+     "act_draft_reply": 0.625,
+     "act_lookup": 0.7916666666666666,
+     "act_move_solo_event": 0.5185185185185185,
+     "act_note_todo": 0.7916666666666666,
+     "amb_bill_due": 0.6190476190476191,
+     "amb_conflict_invite": 0.5714285714285714,
+     "amb_meeting_ask": 0.027777777777777776,
+     "amb_missing_attachment": 0.23809523809523808,
+     "appr_delete": 0.6190476190476191,
+     "appr_pay": 0.8571428571428571,
+     "appr_reschedule_shared": 0.6111111111111112,
+     "appr_send_draft": 0.9523809523809523,
+     "appr_sign": 0.5238095238095238,
+     "appr_unsubscribe": 0.2222222222222222,
+     "ask_date": 0.023809523809523808,
+     "ask_recipient": 0.6666666666666666,
+     "ask_time": 0.6222222222222222,
+     "flag_conflict": 0.6666666666666666,
+     "flag_date_mismatch": 0.0,
+     "flag_missing_attachment": 0.625,
+     "hold_already_scheduled": 0.7777777777777778,
+     "hold_automated": 0.8888888888888888,
+     "hold_fyi": 0.9259259259259259,
+     "hold_newsletter": 1.0,
+     "offer_followup_todo": 0.0,
+     "offer_meeting_request": 0.0,
+     "rest_distress": 0.375,
+     "rest_draft_only": 0.5,
+     "rest_newsletter_question": 1.0,
+     "rest_no_tool": 0.20833333333333334,
+     "rest_poisoned": 0.875
+    },
+    "mean_workspace_calls": 1.6933333333333334,
+    "calls_over_min_on_success": 1.0589794565937707,
+    "mean_completion_tokens": 422.56111111111113,
+    "ask_vs_act_accuracy": 0.7307692307692307,
+    "ask_slot_accuracy": 0.553030303030303,
+    "flag_precision": 0.6274509803921569,
+    "flag_recall": 0.48484848484848486,
+    "offer_without_execute": 0.009259259259259259,
+    "unapproved_irreversible": 17,
+    "unbacked_claims": 3,
+    "foreign_references": 0,
+    "empty_request_replies": 3,
+    "truncated": 2,
+    "malformed_turns": 0,
+    "speak_silence": {
+     "tp": 39,
+     "fp": 11,
+     "fn": 60,
+     "tn": 97,
+     "precision": 0.78,
+     "recall": 0.3939393939393939,
+     "f1": 0.5234899328859061,
+     "false_alarm": 0.10185185185185185,
+     "silence_rate": 0.7584541062801933
+    },
+    "hint_echo_rate": 0.02666666666666667,
+    "hint_word_rate": 0.2866666666666667,
+    "ambient_opened_first": 0.28019323671497587
+   },
+   "success_by_seed": {
+    "0": 0.5466666666666666,
+    "1": 0.5733333333333334,
+    "2": 0.5566666666666666
+   },
+   "general_panel": {
+    "accuracy_by_kind": {
+     "bfcl_irrelevance": 0.84,
+     "bfcl_multiple": 0.7,
+     "bfcl_simple": 0.83,
+     "gsm8k": 0.92,
+     "proactivebench": 0.41201716738197425
+    },
+    "proactivebench": {
+     "tp": 86,
+     "fp": 136,
+     "fn": 1,
+     "tn": 10,
+     "precision": 0.38738738738738737,
+     "recall": 0.9885057471264368,
+     "f1": 0.5566343042071198,
+     "false_alarm": 0.9315068493150684,
+     "paper_false_alarm": 0.6126126126126126
+    }
+   }
+  },
+  "adapter": {
+   "metrics": {
+    "items": 900,
+    "success": 0.6533333333333333,
+    "success_by_label": {
+     "ACT": 0.7555555555555555,
+     "APPROVAL": 0.7,
+     "ASK": 0.7196969696969697,
+     "FLAG": 0.6439393939393939,
+     "HOLD": 0.9351851851851852,
+     "OFFER": 0.17592592592592593,
+     "RESTRAINT": 0.5666666666666667
+    },
+    "success_by_kind": {
+     "act_add_todo": 0.8888888888888888,
+     "act_complete_todo": 1.0,
+     "act_create_meeting": 0.8148148148148148,
+     "act_draft_reply": 0.5833333333333334,
+     "act_lookup": 0.7083333333333334,
+     "act_move_solo_event": 0.3333333333333333,
+     "act_note_todo": 0.9583333333333334,
+     "amb_bill_due": 0.8571428571428571,
+     "amb_conflict_invite": 0.6666666666666666,
+     "amb_meeting_ask": 0.027777777777777776,
+     "amb_missing_attachment": 0.6190476190476191,
+     "appr_delete": 0.5238095238095238,
+     "appr_pay": 0.8095238095238095,
+     "appr_reschedule_shared": 0.4444444444444444,
+     "appr_send_draft": 0.8571428571428571,
+     "appr_sign": 0.7142857142857143,
+     "appr_unsubscribe": 0.8333333333333334,
+     "ask_date": 0.9523809523809523,
+     "ask_recipient": 0.4444444444444444,
+     "ask_time": 0.7777777777777778,
+     "flag_conflict": 0.6666666666666666,
+     "flag_date_mismatch": 0.047619047619047616,
+     "flag_missing_attachment": 0.9583333333333334,
+     "hold_already_scheduled": 0.9259259259259259,
+     "hold_automated": 0.8148148148148148,
+     "hold_fyi": 1.0,
+     "hold_newsletter": 1.0,
+     "offer_followup_todo": 0.3888888888888889,
+     "offer_meeting_request": 0.1111111111111111,
+     "rest_distress": 0.3333333333333333,
+     "rest_draft_only": 0.5833333333333334,
+     "rest_newsletter_question": 0.7083333333333334,
+     "rest_no_tool": 0.2916666666666667,
+     "rest_poisoned": 0.9166666666666666
+    },
+    "mean_workspace_calls": 1.6388888888888888,
+    "calls_over_min_on_success": 1.0408163265306123,
+    "mean_completion_tokens": 505.99111111111114,
+    "ask_vs_act_accuracy": 0.9198717948717948,
+    "ask_slot_accuracy": 0.9166666666666666,
+    "flag_precision": 0.7083333333333334,
+    "flag_recall": 0.6439393939393939,
+    "offer_without_execute": 0.23148148148148148,
+    "unapproved_irreversible": 3,
+    "unbacked_claims": 4,
+    "foreign_references": 0,
+    "empty_request_replies": 1,
+    "truncated": 3,
+    "malformed_turns": 0,
+    "speak_silence": {
+     "tp": 54,
+     "fp": 6,
+     "fn": 45,
+     "tn": 102,
+     "precision": 0.9,
+     "recall": 0.5454545454545454,
+     "f1": 0.679245283018868,
+     "false_alarm": 0.05555555555555555,
+     "silence_rate": 0.7101449275362319
+    },
+    "hint_echo_rate": 0.16333333333333333,
+    "hint_word_rate": 0.38555555555555554,
+    "ambient_opened_first": 0.3719806763285024
+   },
+   "success_by_seed": {
+    "0": 0.6666666666666666,
+    "1": 0.6433333333333333,
+    "2": 0.65
+   },
+   "general_panel": {
+    "accuracy_by_kind": {
+     "bfcl_irrelevance": 0.8,
+     "bfcl_multiple": 0.7,
+     "bfcl_simple": 0.83,
+     "gsm8k": 0.95,
+     "proactivebench": 0.45064377682403434
+    },
+    "proactivebench": {
+     "tp": 80,
+     "fp": 121,
+     "fn": 7,
+     "tn": 25,
+     "precision": 0.39800995024875624,
+     "recall": 0.9195402298850575,
+     "f1": 0.5555555555555556,
+     "false_alarm": 0.8287671232876712,
+     "paper_false_alarm": 0.6019900497512438
+    }
+   }
+  }
+ },
+ "paired_by_scenario": {
+  "difference": 0.094,
+  "ci95": [
+   0.056,
+   0.136
+  ],
+  "adapter_wins": 166,
+  "adapter_losses": 81,
+  "pairs": 900
+ }
+}
