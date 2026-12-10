@@ -785,8 +785,8 @@ _COMPUTE: tuple[Intent, ...] = (
             "withholding, what's my take-home pay?",
             "Hours: [{hours}|whatever my timesheet says]. Rate: [{rate}/hour|my contract rate]{total_clause}. "
             "Withholding: [{withholding}|the standard rate]. Net pay?",
-            "What do I take home for [{hours}|this week's] hours at [{rate}|my] per hour{total_clause} with "
-            "[{withholding}|the usual] withheld?",
+            "What do I take home for [{hours}|this week's] hours at [{rate}|my pay] per hour{total_clause} with "
+            "[{withholding}|the usual share] withheld?",
             "Net pay for [{hours} hours|my shift hours] at [{rate} an hour|my hourly rate]{total_clause}, minus "
             "[{withholding}|the] withholding?",
         ),
@@ -848,7 +848,7 @@ _COMPUTE: tuple[Intent, ...] = (
             "[{years} years|the loan term]?",
             "Simple interest: [{principal}|the amount I borrowed], [{rate}|my] annual rate, [{years} years|the term "
             "we agreed]. Interest owed?",
-            "I lent my brother [{principal}|some money] at [{rate}|a] simple interest per year for [{years}|a few] "
+            "I lent my brother [{principal}|some money] at [{rate}|the agreed] simple interest per year for [{years}|a few] "
             "years. How much interest does he owe?",
             "What's the simple interest on [{principal}|the principal] at [{rate} per year|the rate in my "
             "contract] over [{years} years|the term]?",
@@ -867,7 +867,7 @@ _COMPUTE: tuple[Intent, ...] = (
             "A movie starts at [{start}|the showtime] and runs [{duration}|its listed length]. When does it end?",
             "If I start baking at [{start}|the time I get home] and it takes [{duration}|as long as the recipe "
             "says], when is it done?",
-            "Meeting from [{start}|the scheduled time] lasting [{duration}|the slot length]. End time?",
+            "Meeting from [{start}|the scheduled time] lasting [{duration}|the usual length]. End time?",
             "My shift begins at [{start}|my usual start] and is [{duration}|the length on the rota]. When do I "
             "finish?",
         ),
@@ -904,7 +904,7 @@ _COMPUTE: tuple[Intent, ...] = (
             "My course runs [{days} days|the number of days on the schedule] starting [{start}|on the start "
             "date]. When is the final day?",
             "Festival: [{days} days|the advertised length], first day [{start}|as announced]. Date of the last day?",
-            "If the retreat begins [{start}|on the day we arrive] and is [{days} days|as long as booked] long, what "
+            "If the retreat begins [{start}|on the day we arrive] and is [{days} days long|as long as we booked], what "
             "is the last date?",
         ),
         solve=lambda v: _answer_date(
@@ -1009,8 +1009,8 @@ _DRAFT: tuple[Intent, ...] = (
             "backup, by name] meanwhile. Give the exact date.",
             "Out-of-office message: away until [{day}|my return], urgent items go to [{backup}|the person covering "
             "for me; name them]. Give the exact date.",
-            "Auto-response: back [{day}|on the day I told you], reach [{backup}|my stand-in, named] for anything "
-            "urgent. Give the exact date.",
+            "Auto-response: back [{day}|on the day I told you], reach [{backup}|my stand-in] for anything "
+            "urgent. Give the exact date and the name.",
         ),
         echo=("day", "backup"),
         flags=("weekday", "impossible_date"),

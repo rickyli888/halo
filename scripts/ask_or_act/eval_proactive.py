@@ -308,7 +308,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     run_parser.add_argument("--panels", nargs="+", choices=metrics.PANELS, default=list(metrics.PANELS))
     run_parser.add_argument("--kinds", nargs="+", choices=KINDS, default=list(KINDS), help="item kinds to run")
-    run_parser.add_argument("--max_new_tokens", type=int, default=256)
+    run_parser.add_argument("--max_new_tokens", type=int, default=512)
     run_parser.add_argument("--batch_size", type=int, default=128)
     run_parser.add_argument("--attn_implementation", default=None, help="default: the family's training choice")
     run_parser.add_argument("--output_dir", type=Path, required=True, help="outside the repository")
