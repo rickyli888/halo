@@ -303,6 +303,10 @@ other pairs are A/B runs of its [short-context setups](throughput-benchmarks.md#
 With it `outputs.logits` is `None`, which disables entropy logging, and it serves SFT only, since other trainers
 need logits for log-probs.
 
+A frozen bf16 head whose vocabulary is off a multiple of 8 (Inkling 2's 200,058) runs `halo/kernels/frozen_head_loss.py`
+instead: Liger's kernel over the supervised rows alone, each head GEMM split at the last multiple of 8, since past it a
+GEMM runs about five times slower.
+
 In eval, Liger's `lce_forward` defaults `skip_logits` to `self.training and labels is not None`, so a plain
 `model.eval()` forward with labels materializes full fp32 logits: at 75k eval tokens × 155k vocabulary
 (GLM-4.7-Flash) an allocation of about 43 GiB the training step never hits.

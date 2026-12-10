@@ -35,7 +35,7 @@ _ROW_BLOCK = 64
 # The 16-bit elements of one 16-byte load, the widest a tile's load takes.
 _LOAD_WIDTH = 8
 _LOAD = tl.constexpr(_LOAD_WIDTH)
-# The compiler knows an integer argument's divisibility up to 16 alone, and the logits' loads need the extent's.
+# Triton vectorizes the logits' loads only where the extent is a known multiple of 16, the most it tracks.
 _EXTENT_MULTIPLE = 16
 # CUDA's limit on a launch grid's second axis, which spans batch rows times heads.
 _MAX_GRID_ROWS = 65535
@@ -163,8 +163,8 @@ def _key_value_tiles(k, v, VALID, batch, seq, keys, stride_ks, stride_vs, dims, 
 
 @triton.jit
 def _tile_keys(key_start, BLOCK_N: tl.constexpr):
-    """A key tile's keys. A segment that runs starts on a tile, which its clamped bound hides from the compiler; the
-    rounding states it, so the logits' loads vectorize."""
+    """A key tile's keys. ``key_start`` is a multiple of ``BLOCK_N`` already; rounding it shows the compiler so, which
+    the logits' loads need to vectorize."""
     return key_start // BLOCK_N * BLOCK_N + tl.arange(0, BLOCK_N)
 
 
@@ -648,9 +648,9 @@ def relative_flash_attention(
     replay: dict | None = None,
 ) -> torch.Tensor:
     """``query`` ``[B, H, S, D]``, ``key``/``value`` ``[B, H_kv, S, D]``, ``sinks`` ``[B, H, S]``; returns
-    ``[B, S, H, D]``. ``banded`` (a window shorter than the row) picks the tiles. Each direction builds the relative logits and
-    frees them. An empty ``replay`` takes the output and log-sum-exp, and one holding them stands in for the forward
-    kernel on the same inputs, as a checkpoint's recompute does."""
+    ``[B, S, H, D]``. ``banded`` (a window shorter than the row) picks the tiles. Each direction builds the relative
+    logits and frees them. An empty ``replay`` takes the output and log-sum-exp, and one holding them stands in for the
+    forward kernel on the same inputs, as a checkpoint's recompute does."""
     states, profiles = relative_logits.states, _aligned_profiles(relative_logits.profiles)
     return _RelativeFlashAttention.apply(
         query, key, value, states, profiles, sinks, *bounds, scale, banded, replay
