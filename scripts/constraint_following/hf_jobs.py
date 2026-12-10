@@ -197,10 +197,11 @@ def merge_command(bucket: str, run: str, adapter: str) -> str:
 
 
 def eval_command(bucket: str, run: str, model: str, seeds: Sequence[int], *, panel: bool) -> str:
-    """vllm_eval.sh on ``model`` (a Hub id, or a merged directory under the bucket, staged locally first) over the
-    eval tasks at ``seeds``, with the general panel when ``panel``; outputs in ``eval/<run>/``."""
+    """vllm_eval.sh on ``model`` over the eval tasks at ``seeds``, with the general panel when ``panel``; outputs in
+    ``eval/<run>/``. ``model`` is a Hub id, a ``train`` run's adapter in the bucket (``.../adapter``, which vllm_eval.sh
+    merges) or a merged directory there, staged locally first."""
     stage, served = "", model
-    if model.startswith("/"):
+    if model.startswith("/") and not model.endswith("/adapter"):
         stage = f"python3 scripts/constraint_following/hf_jobs.py stage-model {model} $D/model; "
         served = "$D/model"
     panel_flag = f" --panel {GENERAL_PANEL}" if panel else ""
@@ -360,7 +361,9 @@ def build_parser() -> argparse.ArgumentParser:
     merge.add_argument("--adapter", required=True, help="the adapter's path inside the bucket, e.g. train/sft/adapter")
 
     evaluate = job("eval", "60m", "score a model with vllm_eval.sh on one H200")
-    evaluate.add_argument("--model", default=BASE_MODEL, help="a Hub id, or a merged model's /outputs/... path")
+    evaluate.add_argument(
+        "--model", default=BASE_MODEL, help="a Hub id, or an adapter's or merged model's /outputs/... path"
+    )
     evaluate.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
     evaluate.add_argument("--panel", action="store_true", help="also answer the general regression panel")
 

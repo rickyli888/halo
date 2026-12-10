@@ -118,6 +118,11 @@ def test_eval_serves_a_hub_id_directly_and_stages_a_bucket_model_first():
     ) == (True, True, False, True, True, False)
 
 
+def test_eval_hands_a_bucket_adapter_to_the_eval_script_unstaged():
+    command = hf_jobs.eval_command("me/runs", "sft", "/outputs/train/sft/adapter", [0], panel=False)
+    assert ("stage-model" in command, "vllm_eval.sh /outputs/train/sft/adapter --tasks" in command) == (False, True)
+
+
 def test_staging_keeps_only_the_shards_the_index_names_and_every_other_file(tmp_path):
     source, target = tmp_path / "merged", tmp_path / "model"
     (source / "tiktoken").mkdir(parents=True)
