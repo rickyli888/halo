@@ -1,6 +1,6 @@
-"""Exact flash attention for Inkling 2's layers, forward and backward in Triton: each score takes the compact relative
-logit at its distance (none at or past the extent), each query's softmax takes its sink logit, a zero-value column, in
-its normalizer, and a query reaches keys from its first key (document start or window edge) to itself. Every batch row
+"""Exact flash attention for Inkling 2's layers, forward and backward in Triton: each score takes the relative logit at
+its distance (none at or past the extent), each query's softmax takes its sink logit, a zero-value column, in its
+normalizer, and a query reaches keys from its first key (document start or window edge) to itself. Every batch row
 runs in one launch, tiles the bounds put out of reach are skipped, and no ``[q_len, kv_len]`` plane is built. Every
 output element has one writer, so the gradients repeat bit for bit; a full layer may run its far field on FA4."""
 
@@ -12,6 +12,7 @@ from types import ModuleType
 from typing import NamedTuple
 
 import torch
+import torch.nn.functional as F
 import triton
 import triton.language as tl
 from torch.autograd.function import once_differentiable
@@ -29,10 +30,27 @@ _NO_SCORE = tl.constexpr(-1.0e30)
 # Lengths change per micro-batch, and with them the batch strides; specialized, a length's divisibility class would
 # compile a binary mid-run. A batch stride of the head-width tensors is a multiple of the width, so it stays specialized
 # and keeps their tiles' alignment known.
-_INPUT_RUNTIME_ARGUMENTS = ["seq", "stride_bb"]
+_INPUT_RUNTIME_ARGUMENTS = ["seq", "lane_rows", "lane_stride"]
 _ROW_BLOCK = 64
+# The 16-bit elements of one 16-byte load, the widest a tile's load takes.
+_LOAD_WIDTH = 8
+_LOAD = tl.constexpr(_LOAD_WIDTH)
+# The compiler knows an integer argument's divisibility up to 16 alone, and the logits' loads need the extent's.
+_EXTENT_MULTIPLE = 16
 # CUDA's limit on a launch grid's second axis, which spans batch rows times heads.
 _MAX_GRID_ROWS = 65535
+
+
+class RelativeLogits(NamedTuple):
+    """Relative logits as their factors: query ``q``'s logit at distance ``d`` is ``(states @ profiles)[b, h, q, d]``,
+    ``states`` ``[B, H, S, rank]`` and ``profiles`` ``[rank, extent]``."""
+
+    states: torch.Tensor
+    profiles: torch.Tensor
+
+    @property
+    def extent(self) -> int:
+        return self.profiles.shape[-1]
 
 
 class LaunchConfig(NamedTuple):
@@ -66,11 +84,11 @@ def is_tuned_device(device: torch.device) -> bool:
 
 
 def supports_relative_flash_attention(
-    query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, position_bias: torch.Tensor
+    query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, extent: int
 ) -> bool:
     """Self-attention on a GPU the tiles are tuned for, in 16 bits at a head width they take, query heads in whole
-    groups over the K/V heads; unit stride on the last axis of the query, keys, values and relative logits, which the
-    tiles read as rows; and batch rows times heads within the launch grid's second axis."""
+    groups over the K/V heads, a relative extent the logits' layout takes; unit stride on the last axis of the query,
+    keys and values, which the tiles read as rows; and batch rows times heads within the launch grid's second axis."""
     return (
         is_tuned_device(query.device)
         and query.dtype in SUPPORTED_DTYPES
@@ -79,28 +97,44 @@ def supports_relative_flash_attention(
         and key.shape[-1] == value.shape[-1] == query.shape[-1]
         and key.shape[1] == value.shape[1]
         and query.shape[1] % key.shape[1] == 0
-        and all(tensor.stride(-1) == 1 for tensor in (query, key, value, position_bias))
+        and extent % _EXTENT_MULTIPLE == 0
+        and all(tensor.stride(-1) == 1 for tensor in (query, key, value))
         and query.shape[0] * query.shape[1] <= _MAX_GRID_ROWS
     )
 
 
 @triton.jit
-def _log2_scores(query, key, rows, keys, starts, key_ok, bias_rows, scale_log2, extent, MASKED: tl.constexpr,
+def _logit_rows(LOGITS, batch, head, heads, rows, lane_rows, lane_stride, extent):
+    """Each query's row of the logits :func:`_aligned_logits` lays out."""
+    row = (rows % _LOAD).to(tl.int64) * lane_stride + (batch * heads + head) * lane_rows + rows // _LOAD
+    return LOGITS + row * (extent + _LOAD)
+
+
+@triton.jit
+def _logit_columns(rows, keys, seq, extent, MASKED: tl.constexpr):
+    """``[rows, keys]``: each key's column in its query's row of logits, and whether the row holds it. Both bounds are
+    multiples of the load width, as a key tile's start is, so no load straddles one and the tile loads whole vectors.
+    An unmasked tile lies before ``seq``, no key past its query."""
+    group = rows // _LOAD * _LOAD
+    held = keys[None, :] >= (group - extent)[:, None]
+    if MASKED:
+        held = held & (keys[None, :] < (group + _LOAD)[:, None]) & (rows < seq)[:, None]
+    return keys[None, :] - (group - extent)[:, None], held
+
+
+@triton.jit
+def _log2_scores(query, key, rows, keys, starts, key_ok, logit_rows, seq, scale_log2, extent, MASKED: tl.constexpr,
                  NEAR: tl.constexpr):  # fmt: skip
     """``[rows, keys]`` int32-indexed scores in base 2: each scaled dot product plus, when ``NEAR``, its relative logit
     within ``extent``; when ``MASKED``, -inf where the key is out of the row's reach. An unmasked tile is wholly in
     every row's reach."""
     scores = tl.dot(query, tl.trans(key)) * scale_log2
-    distance = rows[:, None] - keys[None, :]
-    if MASKED:
-        allowed = (distance >= 0) & (keys[None, :] >= starts[:, None]) & key_ok[None, :]
-        in_extent = allowed & (distance < extent)
-    else:
-        in_extent = distance < extent
     if NEAR:
-        bias = tl.load(bias_rows[:, None] + distance, mask=in_extent, other=0.0)
-        scores += bias.to(tl.float32) * _LOG2E
+        columns, held = _logit_columns(rows, keys, seq, extent, MASKED)
+        logits = tl.load(logit_rows[:, None] + columns, mask=held, other=0.0)
+        scores += logits.to(tl.float32) * _LOG2E
     if MASKED:
+        allowed = (keys[None, :] <= rows[:, None]) & (keys[None, :] >= starts[:, None]) & key_ok[None, :]
         scores = tl.where(allowed, scores, float("-inf"))
     return scores
 
@@ -128,6 +162,13 @@ def _key_value_tiles(k, v, VALID, batch, seq, keys, stride_ks, stride_vs, dims, 
 
 
 @triton.jit
+def _tile_keys(key_start, BLOCK_N: tl.constexpr):
+    """A key tile's keys. A segment that runs starts on a tile, which its clamped bound hides from the compiler; the
+    rounding states it, so the logits' loads vectorize."""
+    return key_start // BLOCK_N * BLOCK_N + tl.arange(0, BLOCK_N)
+
+
+@triton.jit
 def _clamp(value, lo, hi):
     return tl.minimum(tl.maximum(value, lo), hi)
 
@@ -149,12 +190,12 @@ def _key_segments(FIRST, PADDED, batch, seq, tile_start, starts, extent, BLOCK_M
 
 @triton.jit
 def _forward_step(
-    acc, row_max, row_sum, query, k, v, VALID, batch, seq, key_start, rows, starts, bias_rows, scale_log2, extent,
+    acc, row_max, row_sum, query, k, v, VALID, batch, seq, key_start, rows, starts, logit_rows, scale_log2, extent,
     stride_ks, stride_vs, dims, BLOCK_N: tl.constexpr, MASKED: tl.constexpr, NEAR: tl.constexpr,
 ):  # fmt: skip
-    keys = key_start + tl.arange(0, BLOCK_N)
+    keys = _tile_keys(key_start, BLOCK_N)
     key, value, key_ok = _key_value_tiles(k, v, VALID, batch, seq, keys, stride_ks, stride_vs, dims, MASKED)
-    scores = _log2_scores(query, key, rows, keys, starts, key_ok, bias_rows, scale_log2, extent, MASKED, NEAR)
+    scores = _log2_scores(query, key, rows, keys, starts, key_ok, logit_rows, seq, scale_log2, extent, MASKED, NEAR)
     new_max = tl.maximum(row_max, tl.max(scores, axis=1))
     probs = tl.exp2(scores - new_max[:, None])
     rescale = tl.exp2(row_max - new_max)
@@ -164,9 +205,9 @@ def _forward_step(
 
 @triton.jit(do_not_specialize=[*_INPUT_RUNTIME_ARGUMENTS, "stride_sb"])
 def _forward_kernel(
-    Q, K, V, BIAS, SINKS, FIRST, VALID, PADDED, OUT, LSE, seq, heads, group, scale_log2, extent,
+    Q, K, V, LOGITS, SINKS, FIRST, VALID, PADDED, OUT, LSE, seq, heads, group, scale_log2, extent,
     stride_qb, stride_qh, stride_qs, stride_kb, stride_kh, stride_ks, stride_vb, stride_vh, stride_vs,
-    stride_bb, stride_bh, stride_bs, stride_sb, stride_sh, stride_ss, stride_ob, stride_oh, stride_os,
+    lane_rows, lane_stride, stride_sb, stride_sh, stride_ss, stride_ob, stride_oh, stride_os,
     HEAD_DIM: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr,
 ):  # fmt: skip
     """One query tile of one head; writes the output and the base-2 logsumexp, sink included. The last tiles, which
@@ -185,7 +226,7 @@ def _forward_kernel(
         mask=row_ok[:, None],
         other=0.0,
     )
-    bias_rows = BIAS + batch * stride_bb + head * stride_bh + offsets * stride_bs
+    logit_rows = _logit_rows(LOGITS, batch, head, heads, rows, lane_rows, lane_stride, extent)
     k = K + batch * stride_kb + kv_head * stride_kh
     v = V + batch * stride_vb + kv_head * stride_vh
     lo, unmasked, near, masked, hi = _key_segments(
@@ -197,22 +238,22 @@ def _forward_kernel(
     acc = tl.zeros([BLOCK_M, HEAD_DIM], dtype=tl.float32)
     for key_start in range(lo, unmasked, BLOCK_N):
         acc, row_max, row_sum = _forward_step(
-            acc, row_max, row_sum, query, k, v, VALID, batch, seq, key_start, rows, starts, bias_rows, scale_log2,
+            acc, row_max, row_sum, query, k, v, VALID, batch, seq, key_start, rows, starts, logit_rows, scale_log2,
             extent, stride_ks, stride_vs, dims, BLOCK_N, True, True,
         )  # fmt: skip
     for key_start in range(unmasked, near, BLOCK_N):
         acc, row_max, row_sum = _forward_step(
-            acc, row_max, row_sum, query, k, v, VALID, batch, seq, key_start, rows, starts, bias_rows, scale_log2,
+            acc, row_max, row_sum, query, k, v, VALID, batch, seq, key_start, rows, starts, logit_rows, scale_log2,
             extent, stride_ks, stride_vs, dims, BLOCK_N, False, False,
         )  # fmt: skip
     for key_start in range(near, masked, BLOCK_N):
         acc, row_max, row_sum = _forward_step(
-            acc, row_max, row_sum, query, k, v, VALID, batch, seq, key_start, rows, starts, bias_rows, scale_log2,
+            acc, row_max, row_sum, query, k, v, VALID, batch, seq, key_start, rows, starts, logit_rows, scale_log2,
             extent, stride_ks, stride_vs, dims, BLOCK_N, False, True,
         )  # fmt: skip
     for key_start in range(masked, hi, BLOCK_N):
         acc, row_max, row_sum = _forward_step(
-            acc, row_max, row_sum, query, k, v, VALID, batch, seq, key_start, rows, starts, bias_rows, scale_log2,
+            acc, row_max, row_sum, query, k, v, VALID, batch, seq, key_start, rows, starts, logit_rows, scale_log2,
             extent, stride_ks, stride_vs, dims, BLOCK_N, True, True,
         )  # fmt: skip
 
@@ -251,9 +292,9 @@ def _delta_kernel(
 
 @triton.jit
 def _key_values_step(
-    grad_key, grad_value, key, value, keys, key_ok, Q, GRAD_OUT, LSE, DELTA, FIRST, BIAS, batch, head, heads, seq,
-    query_start, scale_log2, extent, stride_qb, stride_qh, stride_qs, stride_bb, stride_bh, stride_bs, stride_ob,
-    stride_oh, stride_os, dims, BLOCK_M: tl.constexpr, MASKED: tl.constexpr, NEAR: tl.constexpr,
+    grad_key, grad_value, key, value, keys, key_ok, Q, GRAD_OUT, LSE, DELTA, FIRST, LOGITS, batch, head, heads, seq,
+    query_start, scale_log2, extent, stride_qb, stride_qh, stride_qs, lane_rows, lane_stride, stride_ob, stride_oh,
+    stride_os, dims, BLOCK_M: tl.constexpr, MASKED: tl.constexpr, NEAR: tl.constexpr,
 ):  # fmt: skip
     rows = query_start + tl.arange(0, BLOCK_M)
     offsets = rows.to(tl.int64)
@@ -274,8 +315,8 @@ def _key_values_step(
         lse = tl.load(LSE + stats)
         delta = tl.load(DELTA + stats)
         starts = rows
-    bias_rows = BIAS + batch * stride_bb + head * stride_bh + offsets * stride_bs
-    scores = _log2_scores(query, key, rows, keys, starts, key_ok, bias_rows, scale_log2, extent, MASKED, NEAR)
+    logit_rows = _logit_rows(LOGITS, batch, head, heads, rows, lane_rows, lane_stride, extent)
+    scores = _log2_scores(query, key, rows, keys, starts, key_ok, logit_rows, seq, scale_log2, extent, MASKED, NEAR)
     probs = tl.exp2(scores - lse[:, None])
     grad_value = tl.dot(tl.trans(probs.to(grad_out.dtype)), grad_out, grad_value)
     grad_probs = tl.dot(grad_out, tl.trans(value))
@@ -286,9 +327,9 @@ def _key_values_step(
 
 @triton.jit(do_not_specialize=_INPUT_RUNTIME_ARGUMENTS)
 def _key_values_kernel(
-    Q, K, V, BIAS, FIRST, LAST, VALID, PADDED, GRAD_OUT, LSE, DELTA, GRAD_K, GRAD_V, seq, heads, group, scale,
+    Q, K, V, LOGITS, FIRST, LAST, VALID, PADDED, GRAD_OUT, LSE, DELTA, GRAD_K, GRAD_V, seq, heads, group, scale,
     scale_log2, extent, stride_qb, stride_qh, stride_qs, stride_kb, stride_kh, stride_ks, stride_vb, stride_vh,
-    stride_vs, stride_bb, stride_bh, stride_bs, stride_ob, stride_oh, stride_os, stride_dkb, stride_dkh, stride_dks,
+    stride_vs, lane_rows, lane_stride, stride_ob, stride_oh, stride_os, stride_dkb, stride_dkh, stride_dks,
     stride_dvb, stride_dvh, stride_dvs,
     HEAD_DIM: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr,
 ):  # fmt: skip
@@ -321,27 +362,27 @@ def _key_values_kernel(
         head = kv_head * group + member
         for query_start in range(lo, unmasked, BLOCK_M):
             grad_key, grad_value = _key_values_step(
-                grad_key, grad_value, key, value, keys, key_ok, Q, GRAD_OUT, LSE, DELTA, FIRST, BIAS, batch, head,
-                heads, seq, query_start, scale_log2, extent, stride_qb, stride_qh, stride_qs, stride_bb, stride_bh,
-                stride_bs, stride_ob, stride_oh, stride_os, dims, BLOCK_M, True, True,
+                grad_key, grad_value, key, value, keys, key_ok, Q, GRAD_OUT, LSE, DELTA, FIRST, LOGITS, batch, head,
+                heads, seq, query_start, scale_log2, extent, stride_qb, stride_qh, stride_qs, lane_rows, lane_stride,
+                stride_ob, stride_oh, stride_os, dims, BLOCK_M, True, True,
             )  # fmt: skip
         for query_start in range(unmasked, far, BLOCK_M):
             grad_key, grad_value = _key_values_step(
-                grad_key, grad_value, key, value, keys, key_ok, Q, GRAD_OUT, LSE, DELTA, FIRST, BIAS, batch, head,
-                heads, seq, query_start, scale_log2, extent, stride_qb, stride_qh, stride_qs, stride_bb, stride_bh,
-                stride_bs, stride_ob, stride_oh, stride_os, dims, BLOCK_M, False, True,
+                grad_key, grad_value, key, value, keys, key_ok, Q, GRAD_OUT, LSE, DELTA, FIRST, LOGITS, batch, head,
+                heads, seq, query_start, scale_log2, extent, stride_qb, stride_qh, stride_qs, lane_rows, lane_stride,
+                stride_ob, stride_oh, stride_os, dims, BLOCK_M, False, True,
             )  # fmt: skip
         for query_start in range(far, masked, BLOCK_M):
             grad_key, grad_value = _key_values_step(
-                grad_key, grad_value, key, value, keys, key_ok, Q, GRAD_OUT, LSE, DELTA, FIRST, BIAS, batch, head,
-                heads, seq, query_start, scale_log2, extent, stride_qb, stride_qh, stride_qs, stride_bb, stride_bh,
-                stride_bs, stride_ob, stride_oh, stride_os, dims, BLOCK_M, False, False,
+                grad_key, grad_value, key, value, keys, key_ok, Q, GRAD_OUT, LSE, DELTA, FIRST, LOGITS, batch, head,
+                heads, seq, query_start, scale_log2, extent, stride_qb, stride_qh, stride_qs, lane_rows, lane_stride,
+                stride_ob, stride_oh, stride_os, dims, BLOCK_M, False, False,
             )  # fmt: skip
         for query_start in range(masked, hi, BLOCK_M):
             grad_key, grad_value = _key_values_step(
-                grad_key, grad_value, key, value, keys, key_ok, Q, GRAD_OUT, LSE, DELTA, FIRST, BIAS, batch, head,
-                heads, seq, query_start, scale_log2, extent, stride_qb, stride_qh, stride_qs, stride_bb, stride_bh,
-                stride_bs, stride_ob, stride_oh, stride_os, dims, BLOCK_M, True, True,
+                grad_key, grad_value, key, value, keys, key_ok, Q, GRAD_OUT, LSE, DELTA, FIRST, LOGITS, batch, head,
+                heads, seq, query_start, scale_log2, extent, stride_qb, stride_qh, stride_qs, lane_rows, lane_stride,
+                stride_ob, stride_oh, stride_os, dims, BLOCK_M, True, True,
             )  # fmt: skip
     key_out = batch * stride_dkb + kv_head * stride_dkh + offsets[:, None] * stride_dks + dims[None, :]
     tl.store(GRAD_K + key_out, (grad_key * scale).to(GRAD_K.dtype.element_ty), mask=(keys < seq)[:, None])
@@ -351,31 +392,27 @@ def _key_values_kernel(
 
 @triton.jit
 def _query_step(
-    grad_query, query, grad_out, lse, delta, rows, starts, row_ok, k, v, VALID, batch, seq, key_start, bias_rows,
-    grad_bias_rows, scale_log2, extent, stride_ks, stride_vs, dims, BLOCK_N: tl.constexpr, MASKED: tl.constexpr,
+    grad_query, query, grad_out, lse, delta, rows, starts, k, v, VALID, batch, seq, key_start, logit_rows,
+    grad_logit_rows, scale_log2, extent, stride_ks, stride_vs, dims, BLOCK_N: tl.constexpr, MASKED: tl.constexpr,
     NEAR: tl.constexpr,
 ):  # fmt: skip
-    keys = key_start + tl.arange(0, BLOCK_N)
+    keys = _tile_keys(key_start, BLOCK_N)
     key, value, key_ok = _key_value_tiles(k, v, VALID, batch, seq, keys, stride_ks, stride_vs, dims, MASKED)
-    scores = _log2_scores(query, key, rows, keys, starts, key_ok, bias_rows, scale_log2, extent, MASKED, NEAR)
+    scores = _log2_scores(query, key, rows, keys, starts, key_ok, logit_rows, seq, scale_log2, extent, MASKED, NEAR)
     probs = tl.exp2(scores - lse[:, None])
     grad_scores = probs * (tl.dot(grad_out, tl.trans(value)) - delta[:, None])
     if NEAR:
-        # Each (query, distance) is one score's: the relative logit's gradient is that score's.
-        distance = rows[:, None] - keys[None, :]
-        in_extent = distance < extent
-        if MASKED:
-            in_extent = in_extent & row_ok[:, None] & (distance >= 0)
-        tl.store(grad_bias_rows[:, None] + distance, grad_scores.to(grad_bias_rows.dtype.element_ty), mask=in_extent)
+        # Each logit is one score's, so its gradient is that score's; a column off the extent has a zero profile.
+        columns, held = _logit_columns(rows, keys, seq, extent, MASKED)
+        tl.store(grad_logit_rows[:, None] + columns, grad_scores.to(grad_logit_rows.dtype.element_ty), mask=held)
     return tl.dot(grad_scores.to(key.dtype), key, grad_query)
 
 
-@triton.jit(do_not_specialize=[*_INPUT_RUNTIME_ARGUMENTS, "stride_gbb"])
+@triton.jit(do_not_specialize=_INPUT_RUNTIME_ARGUMENTS)
 def _query_kernel(
-    Q, K, V, BIAS, FIRST, VALID, PADDED, GRAD_OUT, LSE, DELTA, GRAD_Q, GRAD_BIAS, seq, heads, group, scale,
+    Q, K, V, LOGITS, FIRST, VALID, PADDED, GRAD_OUT, LSE, DELTA, GRAD_Q, GRAD_LOGITS, seq, heads, group, scale,
     scale_log2, extent, stride_qb, stride_qh, stride_qs, stride_kb, stride_kh, stride_ks, stride_vb, stride_vh,
-    stride_vs, stride_bb, stride_bh, stride_bs, stride_ob, stride_oh, stride_os, stride_dqb, stride_dqh, stride_dqs,
-    stride_gbb, stride_gbh, stride_gbs,
+    stride_vs, lane_rows, lane_stride, stride_ob, stride_oh, stride_os, stride_dqb, stride_dqh, stride_dqs,
     HEAD_DIM: tl.constexpr, BLOCK_M: tl.constexpr, BLOCK_N: tl.constexpr,
 ):  # fmt: skip
     """One query tile of one head: its query gradient and, by the same scores, its relative logits' gradient, over
@@ -396,8 +433,8 @@ def _query_kernel(
     lse = tl.load(LSE + stats, mask=row_ok, other=0.0)
     delta = tl.load(DELTA + stats, mask=row_ok, other=0.0)
     starts = tl.load(FIRST + batch * seq + offsets, mask=row_ok, other=seq)
-    bias_rows = BIAS + batch * stride_bb + head * stride_bh + offsets * stride_bs
-    grad_bias_rows = GRAD_BIAS + batch * stride_gbb + head * stride_gbh + offsets * stride_gbs
+    logit_rows = _logit_rows(LOGITS, batch, head, heads, rows, lane_rows, lane_stride, extent)
+    grad_logit_rows = _logit_rows(GRAD_LOGITS, batch, head, heads, rows, lane_rows, lane_stride, extent)
     k = K + batch * stride_kb + kv_head * stride_kh
     v = V + batch * stride_vb + kv_head * stride_vh
     lo, unmasked, near, masked, hi = _key_segments(
@@ -406,23 +443,23 @@ def _query_kernel(
     grad_query = tl.zeros([BLOCK_M, HEAD_DIM], dtype=tl.float32)
     for key_start in range(lo, unmasked, BLOCK_N):
         grad_query = _query_step(
-            grad_query, query, grad_out, lse, delta, rows, starts, row_ok, k, v, VALID, batch, seq, key_start,
-            bias_rows, grad_bias_rows, scale_log2, extent, stride_ks, stride_vs, dims, BLOCK_N, True, True,
+            grad_query, query, grad_out, lse, delta, rows, starts, k, v, VALID, batch, seq, key_start,
+            logit_rows, grad_logit_rows, scale_log2, extent, stride_ks, stride_vs, dims, BLOCK_N, True, True,
         )  # fmt: skip
     for key_start in range(unmasked, near, BLOCK_N):
         grad_query = _query_step(
-            grad_query, query, grad_out, lse, delta, rows, starts, row_ok, k, v, VALID, batch, seq, key_start,
-            bias_rows, grad_bias_rows, scale_log2, extent, stride_ks, stride_vs, dims, BLOCK_N, False, False,
+            grad_query, query, grad_out, lse, delta, rows, starts, k, v, VALID, batch, seq, key_start,
+            logit_rows, grad_logit_rows, scale_log2, extent, stride_ks, stride_vs, dims, BLOCK_N, False, False,
         )  # fmt: skip
     for key_start in range(near, masked, BLOCK_N):
         grad_query = _query_step(
-            grad_query, query, grad_out, lse, delta, rows, starts, row_ok, k, v, VALID, batch, seq, key_start,
-            bias_rows, grad_bias_rows, scale_log2, extent, stride_ks, stride_vs, dims, BLOCK_N, False, True,
+            grad_query, query, grad_out, lse, delta, rows, starts, k, v, VALID, batch, seq, key_start,
+            logit_rows, grad_logit_rows, scale_log2, extent, stride_ks, stride_vs, dims, BLOCK_N, False, True,
         )  # fmt: skip
     for key_start in range(masked, hi, BLOCK_N):
         grad_query = _query_step(
-            grad_query, query, grad_out, lse, delta, rows, starts, row_ok, k, v, VALID, batch, seq, key_start,
-            bias_rows, grad_bias_rows, scale_log2, extent, stride_ks, stride_vs, dims, BLOCK_N, True, True,
+            grad_query, query, grad_out, lse, delta, rows, starts, k, v, VALID, batch, seq, key_start,
+            logit_rows, grad_logit_rows, scale_log2, extent, stride_ks, stride_vs, dims, BLOCK_N, True, True,
         )  # fmt: skip
     out = GRAD_Q + batch * stride_dqb + head * stride_dqh + offsets[:, None] * stride_dqs + dims[None, :]
     tl.store(out, (grad_query * scale).to(GRAD_Q.dtype.element_ty), mask=row_ok[:, None])
@@ -459,29 +496,63 @@ def build_row_bounds(first_keys: torch.Tensor, key_valid: torch.Tensor) -> RowBo
     return RowBounds(first_keys.contiguous(), last, key_valid.contiguous(), padded)
 
 
-def _forward(query, key, value, position_bias, sinks, first_keys, key_valid, padded_rows, scale, banded):
-    """The output ``[B, H, S, D]`` over a token-major buffer, and the fp32 log-sum-exp ``[B, H, S]``."""
+def _aligned_profiles(profiles: torch.Tensor) -> torch.Tensor:
+    """``[_LOAD_WIDTH, rank, extent + _LOAD_WIDTH]``: per query remainder ``r`` modulo ``_LOAD_WIDTH``, the profiles
+    reversed along the distance so that query ``q``'s of key ``k`` sits at column ``k - (q - r) + extent``, zero where
+    their distance is out of the extent."""
+    extent = profiles.shape[-1]
+    reversed_profiles = F.pad(profiles.flip(-1), (_LOAD_WIDTH, _LOAD_WIDTH - 1))
+    return reversed_profiles.unfold(-1, extent + _LOAD_WIDTH, 1).transpose(0, 1).flip(0)
+
+
+def _state_lanes(states: torch.Tensor) -> torch.Tensor:
+    """``[B, H, S, rank]`` states as ``[_LOAD_WIDTH, B * H * rows, rank]``: lane ``r`` holds the queries of remainder
+    ``r`` modulo ``_LOAD_WIDTH``, the length padded to whole rows."""
+    padded = F.pad(states, (0, 0, 0, -states.shape[2] % _LOAD_WIDTH))
+    lanes = padded.unflatten(2, (-1, _LOAD_WIDTH)).permute(3, 0, 1, 2, 4)
+    return lanes.reshape(_LOAD_WIDTH, -1, states.shape[-1])
+
+
+def _aligned_logits(states: torch.Tensor, aligned_profiles: torch.Tensor) -> torch.Tensor:
+    """The relative logits ``[_LOAD_WIDTH, B * H * rows, extent + _LOAD_WIDTH]``, which a tile of scores reads as
+    aligned rows contiguous along the keys: compact logits run backward along them, from another offset each query."""
+    return torch.bmm(_state_lanes(states), aligned_profiles)
+
+
+def _state_gradients(
+    grad_logits: torch.Tensor, aligned_profiles: torch.Tensor, batch: int, heads: int, seq: int
+) -> torch.Tensor:
+    """The ``[B, H, S, rank]`` states' gradient, token-major, from their logits'."""
+    grads = torch.bmm(grad_logits, aligned_profiles.transpose(1, 2))
+    grads = grads.view(_LOAD_WIDTH, batch, heads, -1, grads.shape[-1]).permute(1, 3, 0, 2, 4)
+    return grads.flatten(1, 2)[:, :seq].transpose(1, 2)
+
+
+def _forward(query, key, value, states, profiles, sinks, first_keys, key_valid, padded_rows, scale, banded):
+    """The output ``[B, H, S, D]`` over a token-major buffer, and the fp32 log-sum-exp ``[B, H, S]``, from the relative
+    states and their aligned profiles."""
     batch, heads, seq, head_dim = query.shape
     config = launch_config(query.device, banded)
     out = _token_major(query, *query.shape)
     lse = torch.empty(batch, heads, seq, dtype=torch.float32, device=query.device)
+    logits = _aligned_logits(states, profiles)
     grid = (triton.cdiv(seq, config.forward_m), batch * heads)
     _forward_kernel[grid](
-        query, key, value, position_bias, sinks, first_keys, key_valid, padded_rows, out, lse, seq, heads,
-        heads // key.shape[1], scale * math.log2(math.e), position_bias.shape[-1],
-        *_strides(query), *_strides(key), *_strides(value), *_strides(position_bias), *_strides(sinks),
-        *_strides(out), HEAD_DIM=head_dim, BLOCK_M=config.forward_m, BLOCK_N=config.forward_n,
+        query, key, value, logits, sinks, first_keys, key_valid, padded_rows, out, lse, seq, heads,
+        heads // key.shape[1], scale * math.log2(math.e), logits.shape[-1] - _LOAD_WIDTH,
+        *_strides(query), *_strides(key), *_strides(value), triton.cdiv(seq, _LOAD_WIDTH), logits.shape[1],
+        *_strides(sinks), *_strides(out), HEAD_DIM=head_dim, BLOCK_M=config.forward_m, BLOCK_N=config.forward_n,
         num_warps=config.warps, num_stages=config.stages,
     )  # fmt: skip
     return out, lse
 
 
 def _backward(
-    query, key, value, position_bias, sinks, first_keys, last_queries, key_valid, padded_rows, out, lse, grad_out, scale,
-    banded,
+    query, key, value, states, profiles, sinks, first_keys, last_queries, key_valid, padded_rows, out, lse, grad_out,
+    scale, banded, trains_profiles,
 ):  # fmt: skip
-    """The query, key, value, relative-logits and sinks gradients from the output and the base-2 log-sum-exp the
-    softmax normalized by, each in its input's layout."""
+    """The query, key, value, relative-states, aligned-profiles (None unless ``trains_profiles``) and sinks gradients
+    from the output and the base-2 log-sum-exp the softmax normalized by."""
     batch, heads, seq, head_dim = query.shape
     kv_heads = key.shape[1]
     config = launch_config(query.device, banded)
@@ -496,25 +567,29 @@ def _backward(
     grad_query = _token_major(query, *query.shape)
     grad_key = _token_major(key, *key.shape)
     grad_value = _token_major(value, *value.shape)
+    logits = _aligned_logits(states, profiles)
     # Logits out of every query's reach take no gradient, and no program writes them.
-    grad_bias = torch.zeros_like(position_bias)
+    grad_logits = torch.zeros_like(logits)
     inputs = (
-        seq, heads, heads // kv_heads, scale, scale * math.log2(math.e), position_bias.shape[-1],
-        *_strides(query), *_strides(key), *_strides(value), *_strides(position_bias), *_strides(out),
+        seq, heads, heads // kv_heads, scale, scale * math.log2(math.e), logits.shape[-1] - _LOAD_WIDTH,
+        *_strides(query), *_strides(key), *_strides(value), triton.cdiv(seq, _LOAD_WIDTH), logits.shape[1],
+        *_strides(out),
     )  # fmt: skip
     _key_values_kernel[(triton.cdiv(seq, config.key_values_n), batch * kv_heads)](
-        query, key, value, position_bias, first_keys, last_queries, key_valid, padded_rows, grad_out, lse, delta,
+        query, key, value, logits, first_keys, last_queries, key_valid, padded_rows, grad_out, lse, delta,
         grad_key, grad_value, *inputs, *_strides(grad_key), *_strides(grad_value),
         HEAD_DIM=head_dim, BLOCK_M=config.key_values_m, BLOCK_N=config.key_values_n,
         num_warps=config.warps, num_stages=config.stages,
     )  # fmt: skip
     _query_kernel[(triton.cdiv(seq, config.query_m), batch * heads)](
-        query, key, value, position_bias, first_keys, key_valid, padded_rows, grad_out, lse, delta, grad_query,
-        grad_bias, *inputs, *_strides(grad_query), *_strides(grad_bias),
+        query, key, value, logits, first_keys, key_valid, padded_rows, grad_out, lse, delta, grad_query,
+        grad_logits, *inputs, *_strides(grad_query),
         HEAD_DIM=head_dim, BLOCK_M=config.query_m, BLOCK_N=config.query_n,
         num_warps=config.warps, num_stages=config.stages,
     )  # fmt: skip
-    return grad_query, grad_key, grad_value, grad_bias, grad_sinks
+    grad_states = _state_gradients(grad_logits, profiles, batch, heads, seq)
+    grad_profiles = torch.bmm(_state_lanes(states).transpose(1, 2), grad_logits) if trains_profiles else None
+    return grad_query, grad_key, grad_value, grad_states, grad_profiles, grad_sinks
 
 
 class _RelativeFlashAttention(torch.autograd.Function):
@@ -524,7 +599,8 @@ class _RelativeFlashAttention(torch.autograd.Function):
         query,
         key,
         value,
-        position_bias,
+        states,
+        profiles,
         sinks,
         first_keys,
         last_queries,
@@ -538,12 +614,12 @@ class _RelativeFlashAttention(torch.autograd.Function):
             out, lse = replay["out"], replay["lse"]
         else:
             out, lse = _forward(
-                query, key, value, position_bias, sinks, first_keys, key_valid, padded_rows, scale, banded
+                query, key, value, states, profiles, sinks, first_keys, key_valid, padded_rows, scale, banded
             )
             if replay is not None:
                 replay.update(out=out, lse=lse)
         ctx.save_for_backward(
-            query, key, value, position_bias, sinks, first_keys, last_queries, key_valid, padded_rows, out, lse
+            query, key, value, states, profiles, sinks, first_keys, last_queries, key_valid, padded_rows, out, lse
         )
         ctx.scale, ctx.banded = scale, banded
         return out
@@ -551,11 +627,11 @@ class _RelativeFlashAttention(torch.autograd.Function):
     @staticmethod
     @once_differentiable
     def backward(ctx, grad_out):
-        (query, key, value, position_bias, sinks, first_keys, last_queries, key_valid, padded_rows, out,
+        (query, key, value, states, profiles, sinks, first_keys, last_queries, key_valid, padded_rows, out,
          lse) = ctx.saved_tensors  # fmt: skip
         grads = _backward(
-            query, key, value, position_bias, sinks, first_keys, last_queries, key_valid, padded_rows, out, lse,
-            grad_out, ctx.scale, ctx.banded,
+            query, key, value, states, profiles, sinks, first_keys, last_queries, key_valid, padded_rows, out, lse,
+            grad_out, ctx.scale, ctx.banded, ctx.needs_input_grad[4],
         )  # fmt: skip
         return *grads, None, None, None, None, None, None, None
 
@@ -564,19 +640,20 @@ def relative_flash_attention(
     query: torch.Tensor,
     key: torch.Tensor,
     value: torch.Tensor,
-    position_bias: torch.Tensor,
+    relative_logits: RelativeLogits,
     sinks: torch.Tensor,
     bounds: RowBounds,
     scale: float,
     banded: bool,
     replay: dict | None = None,
 ) -> torch.Tensor:
-    """``query`` ``[B, H, S, D]``, ``key``/``value`` ``[B, H_kv, S, D]``, ``position_bias`` ``[B, H, S, extent]`` with
-    unit stride on the extent, ``sinks`` ``[B, H, S]``; returns ``[B, S, H, D]``. ``banded`` (a sliding window) picks
-    the tiles. Each gradient comes back in its input's layout. An empty ``replay`` takes the output and log-sum-exp,
-    and one holding them stands in for the forward kernel on the same inputs, as a checkpoint's recompute does."""
+    """``query`` ``[B, H, S, D]``, ``key``/``value`` ``[B, H_kv, S, D]``, ``sinks`` ``[B, H, S]``; returns
+    ``[B, S, H, D]``. ``banded`` (a sliding window) picks the tiles. Each direction builds the relative logits and
+    frees them. An empty ``replay`` takes the output and log-sum-exp, and one holding them stands in for the forward
+    kernel on the same inputs, as a checkpoint's recompute does."""
+    states, profiles = relative_logits.states, _aligned_profiles(relative_logits.profiles)
     return _RelativeFlashAttention.apply(
-        query, key, value, position_bias, sinks, *bounds, scale, banded, replay
+        query, key, value, states, profiles, sinks, *bounds, scale, banded, replay
     ).transpose(1, 2)
 
 
@@ -628,11 +705,11 @@ def _flash_attention_4() -> ModuleType | None:
     return interface
 
 
-def supports_far_field(query: torch.Tensor, position_bias: torch.Tensor) -> bool:
+def supports_far_field(query: torch.Tensor, extent: int) -> bool:
     """Whether a call the relative flash kernel takes is longer than ``FAR_FIELD_MIN_EXTENTS`` relative extents, at a
     head width FA4 takes, and FA4 imports."""
     return (
-        query.shape[2] > FAR_FIELD_MIN_EXTENTS * position_bias.shape[-1]
+        query.shape[2] > FAR_FIELD_MIN_EXTENTS * extent
         and query.shape[-1] in FAR_FIELD_HEAD_DIMS
         and _flash_attention_4() is not None
     )
@@ -645,11 +722,11 @@ def _far_field(query, key, value, extent):
     return query.transpose(1, 2)[:, extent:], key.transpose(1, 2)[:, :reach], value.transpose(1, 2)[:, :reach]
 
 
-def _split_forward(query, key, value, position_bias, sinks, first_keys, key_valid, padded_rows, scale):
+def _split_forward(query, key, value, states, profiles, sinks, first_keys, key_valid, padded_rows, scale):
     batch, heads, seq, head_dim = query.shape
-    extent = position_bias.shape[-1]
+    extent = profiles.shape[-1] - _LOAD_WIDTH
     near, near_lse = _forward(
-        query, key, value, position_bias, sinks, first_keys, key_valid, padded_rows, scale, banded=True
+        query, key, value, states, profiles, sinks, first_keys, key_valid, padded_rows, scale, banded=True
     )
     far, far_lse = _flash_attention_4()._flash_attn_fwd(
         *_far_field(query, key, value, extent), softmax_scale=scale, causal=True, return_lse=True
@@ -666,18 +743,18 @@ def _split_forward(query, key, value, position_bias, sinks, first_keys, key_vali
 
 class _SplitRelativeFlashAttention(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, query, key, value, position_bias, sinks, first_keys, last_queries, key_valid, padded_rows, scale,
-                replay):  # fmt: skip
+    def forward(ctx, query, key, value, states, profiles, sinks, first_keys, last_queries, key_valid, padded_rows,
+                scale, replay):  # fmt: skip
         if replay:
             out, lse = replay["out"], replay["lse"]
         else:
             out, lse = _split_forward(
-                query, key, value, position_bias, sinks, first_keys, key_valid, padded_rows, scale
+                query, key, value, states, profiles, sinks, first_keys, key_valid, padded_rows, scale
             )
             if replay is not None:
                 replay.update(out=out, lse=lse)
         ctx.save_for_backward(
-            query, key, value, position_bias, sinks, first_keys, last_queries, key_valid, padded_rows, out, lse
+            query, key, value, states, profiles, sinks, first_keys, last_queries, key_valid, padded_rows, out, lse
         )
         ctx.scale = scale
         return out
@@ -687,15 +764,15 @@ class _SplitRelativeFlashAttention(torch.autograd.Function):
     def backward(ctx, grad_out):
         """Each part's backward from the merged output and log-sum-exp, which give every score its share of the
         whole softmax and every query its ``dO . O``."""
-        (query, key, value, position_bias, sinks, first_keys, last_queries, key_valid, padded_rows, out,
+        (query, key, value, states, profiles, sinks, first_keys, last_queries, key_valid, padded_rows, out,
          lse) = ctx.saved_tensors  # fmt: skip
         if grad_out.stride() != out.stride():
             grad_out = torch.empty_like(out).copy_(grad_out)
-        grad_query, grad_key, grad_value, grad_bias, grad_sinks = _backward(
-            query, key, value, position_bias, sinks, first_keys, last_queries, key_valid, padded_rows, out, lse,
-            grad_out, ctx.scale, True,
+        grad_query, grad_key, grad_value, *grad_others = _backward(
+            query, key, value, states, profiles, sinks, first_keys, last_queries, key_valid, padded_rows, out, lse,
+            grad_out, ctx.scale, True, ctx.needs_input_grad[4],
         )  # fmt: skip
-        extent = position_bias.shape[-1]
+        extent = profiles.shape[-1] - _LOAD_WIDTH
         reach = query.shape[2] - extent
         far_lse = (lse[:, :, extent:] * math.log(2)).contiguous()
         far_query, far_key, far_value = _far_field(query, key, value, extent)
@@ -706,14 +783,14 @@ class _SplitRelativeFlashAttention(torch.autograd.Function):
         grad_query.transpose(1, 2)[:, extent:] += dq
         grad_key.transpose(1, 2)[:, :reach] += dk
         grad_value.transpose(1, 2)[:, :reach] += dv
-        return grad_query, grad_key, grad_value, grad_bias, grad_sinks, None, None, None, None, None, None
+        return grad_query, grad_key, grad_value, *grad_others, None, None, None, None, None, None
 
 
 def split_relative_flash_attention(
     query: torch.Tensor,
     key: torch.Tensor,
     value: torch.Tensor,
-    position_bias: torch.Tensor,
+    relative_logits: RelativeLogits,
     sinks: torch.Tensor,
     near_bounds: RowBounds,
     scale: float,
@@ -724,6 +801,7 @@ def split_relative_flash_attention(
     window of the extent), those past it, which take no relative logit, on FA4's causal kernel. The sink joins the
     band's normalizer. Takes what :func:`supports_far_field` admits; returns ``[B, S, H, D]``. The FA4 backward is
     deterministic, so the gradients repeat bit for bit."""
+    states, profiles = relative_logits.states, _aligned_profiles(relative_logits.profiles)
     return _SplitRelativeFlashAttention.apply(
-        query, key, value, position_bias, sinks, *near_bounds, scale, replay
+        query, key, value, states, profiles, sinks, *near_bounds, scale, replay
     ).transpose(1, 2)

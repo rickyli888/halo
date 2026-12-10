@@ -1,5 +1,5 @@
 """Inkling 2's patched forwards, on its classes and on Inkling-2-Mini's copies of them: the router and Mini's message
-gates at the run dtype, the compact relative logits ``inkling2_relative_flex`` reads, short convolutions whose taps
+gates at the run dtype, the factored relative logits ``inkling2_relative_flex`` reads, short convolutions whose taps
 stop at the start of each packed document, and under ``HALO_INKLING2_KERNELS`` the unweighted norm on torch's fused
 kernel and the attention residuals, short convolutions, L2 clips, output gates and message gates on Triton kernels,
 one launch per direction each, else as upstream's ops."""
@@ -21,6 +21,7 @@ from halo.env import env_flag
 from halo.kernels.attention_residual import MAX_STATES, attention_residual, warm_attention_residual_kernels
 from halo.kernels.l2_clip import l2_clip, warm_l2_clip_kernels
 from halo.kernels.message_gate import message_gate_input, message_gate_mix, warm_message_gate_kernels
+from halo.kernels.relative_flash_attention import RelativeLogits
 from halo.kernels.short_convolution import short_convolution, warm_short_convolution_kernels
 from halo.kernels.sigmoid_gate import sigmoid_gate, warm_sigmoid_gate_kernels
 from halo.models.attention.inkling2_relative_flex import (
@@ -246,7 +247,7 @@ def _relative_distance_forward(upstream):
 
 
 def _relative_position_bias_forward(upstream):
-    """Under ``inkling2_relative_flex``, the ``[batch, heads, q_len, rel_extent]`` logits in place of the dense
+    """Under ``inkling2_relative_flex``, the relative logits' factors in place of the dense
     ``[batch, heads, q_len, kv_len]`` bias the eager path adds."""
 
     def forward(self, hidden_states, relative_distance, position_ids):
@@ -259,8 +260,8 @@ def _relative_position_bias_forward(upstream):
             return upstream(self, hidden_states, relative_distance, position_ids)
         relative_states = self.linear(hidden_states).view(*hidden_states.shape[:-1], self.num_heads, -1)
         relative_states = self.norm(relative_states, position_ids)
-        # relative_states: [batch, q_len, num_heads, d_rel] -> [batch, num_heads, q_len, rel_extent]
-        return (relative_states @ self.proj).transpose(1, 2)
+        # relative_states: [batch, q_len, num_heads, d_rel] -> [batch, num_heads, q_len, d_rel]
+        return RelativeLogits(relative_states.transpose(1, 2), self.proj)
 
     return forward
 

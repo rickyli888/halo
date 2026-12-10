@@ -19,8 +19,9 @@ from tests.cpu.kernels.test_relative_flash_attention import {{check}}
 print({_MARKER!r} + "|".join({{check}}()))
 """
 _HEADS, _KV_HEADS, _HEAD_DIM = 4, 2, 32
-# 40 tokens over 16-token tiles leave a tail tile; an extent of 12 leaves key tiles past every query's reach.
-_LENGTH, _EXTENT = 40, 12
+# 43 tokens over 16-token tiles leave a tail tile, off the logits' 8-query rows; an extent of 16 leaves key tiles past
+# every query's reach.
+_LENGTH, _EXTENT, _RANK = 43, 16, 4
 # Per banded call, so a warm-up that skips one kind of layer launches a binary of the other's tiles.
 _SMALL_TILES = {
     False: flash.LaunchConfig(16, 16, 16, 32, 32, 16, warps=4, stages=1),
@@ -29,9 +30,9 @@ _SMALL_TILES = {
 _TOLERANCE = 2e-2
 # Per case: each row's document lengths, the sliding window, and whether the second row is left-padded.
 _CASES = {
-    "packed": ([[5, 20, 1, 14], [40]], None, False),
-    "window": ([[40], [18, 22]], 10, False),
-    "padded": ([[40], [40]], None, True),
+    "packed": ([[5, 20, 1, 17], [43]], None, False),
+    "window": ([[43], [18, 25]], 10, False),
+    "padded": ([[43], [43]], None, True),
 }
 
 
@@ -52,24 +53,28 @@ def _first_keys(packings: list[list[int]], window: int | None) -> torch.Tensor:
 
 
 def _leaves(seed: int = 0) -> tuple[list[torch.Tensor], torch.Tensor]:
-    """Query, key, value, relative logits and sinks as ``[B, S, H, width]`` leaves, the layout the projections emit,
-    and an output gradient."""
+    """Query, key, value, relative states and sinks as ``[B, S, H, width]`` leaves, the layout the projections emit,
+    the ``[rank, extent]`` profiles, and an output gradient."""
     generator = torch.Generator().manual_seed(seed)
-    widths = ((_HEADS, _HEAD_DIM, 1.0), (_KV_HEADS, _HEAD_DIM, 1.0), (_KV_HEADS, _HEAD_DIM, 1.0), (_HEADS, _EXTENT, 2.0),
+    widths = ((_HEADS, _HEAD_DIM, 1.0), (_KV_HEADS, _HEAD_DIM, 1.0), (_KV_HEADS, _HEAD_DIM, 1.0), (_HEADS, _RANK, 1.0),
               (_HEADS, 1, 3.0))  # fmt: skip
     leaves = [
         (torch.randn(2, _LENGTH, heads, width, generator=generator) * std).half().requires_grad_()
         for heads, width, std in widths
     ]
+    leaves.append(torch.randn(_RANK, _EXTENT, generator=generator).half().requires_grad_())
     return leaves, torch.randn(2, _LENGTH, _HEADS, _HEAD_DIM, generator=generator).half()
 
 
-def _views(leaves: list[torch.Tensor]) -> list[torch.Tensor]:
-    *states, sinks = (leaf.transpose(1, 2) for leaf in leaves)
-    return [*states, sinks.squeeze(-1)]
+def _views(leaves: list[torch.Tensor]) -> list:
+    *projected, profiles = leaves
+    query, key, value, states, sinks = (leaf.transpose(1, 2) for leaf in projected)
+    return [query, key, value, flash.RelativeLogits(states, profiles), sinks.squeeze(-1)]
 
 
-def _reference(query, key, value, bias, sinks, first, valid, scale, *, shift: int = 0, with_sink: bool = True):
+def _reference(
+    query, key, value, relative_logits, sinks, first, valid, scale, *, shift: int = 0, with_sink: bool = True
+):
     """The eager form: dense biased scores, out-of-reach keys at -inf, the sink as a zero-value column. ``shift`` reads
     each score's relative logit that many distances on, and ``with_sink=False`` drops the sink: the broken forms."""
     group = query.shape[1] // key.shape[1]
@@ -77,7 +82,8 @@ def _reference(query, key, value, bias, sinks, first, valid, scale, *, shift: in
     index = torch.arange(_LENGTH)
     distance = index[:, None] - index[None, :]
     read = distance + shift
-    relative = bias.double().gather(-1, read.clamp(0, _EXTENT - 1).expand(*bias.shape[:2], -1, -1))
+    bias = relative_logits.states.double() @ relative_logits.profiles.double()
+    relative = bias.gather(-1, read.clamp(0, _EXTENT - 1).expand(*bias.shape[:2], -1, -1))
     scores = query.double() @ key.transpose(-1, -2) * scale
     scores = scores + torch.where((read >= 0) & (read < _EXTENT), relative, 0.0)
     reach = (distance >= 0) & (index[None, None, :] >= first[:, :, None].long()) & valid[:, None, :].bool()
@@ -89,7 +95,7 @@ def _reference(query, key, value, bias, sinks, first, valid, scale, *, shift: in
 
 
 def numerics_findings(**broken) -> list[str]:
-    """Output and the query, key, value, relative-logit and sink gradients of every case against fp64 (in a broken
+    """Output and the query, key, value, relative-logit factor and sink gradients of every case against fp64 (in a broken
     form under ``broken``), each within ``_TOLERANCE`` relative error."""
     _use_small_tiles()
     scale = _HEAD_DIM**-0.5
@@ -110,7 +116,7 @@ def numerics_findings(**broken) -> list[str]:
             leaf.grad = None
         out = flash.relative_flash_attention(*_views(leaves), bounds, scale, banded=window is not None)
         out.backward(grad)
-        names = ("out", "dq", "dk", "dv", "d_bias", "d_sinks")
+        names = ("out", "dq", "dk", "dv", "d_states", "d_sinks", "d_profiles")
         actuals = (out, *(leaf.grad for leaf in leaves))
         for name, actual, reference in zip(names, actuals, (expected, *expected_grads), strict=True):
             error = ((actual.double() - reference).norm() / reference.norm().clamp(min=1e-12)).item()
@@ -190,22 +196,22 @@ def _strided_last_axis(tensor: torch.Tensor) -> torch.Tensor:
 
 @pytest.mark.parametrize(
     ("case", "served"),
-    [("projections", True), ("query", False), ("key", False), ("value", False), ("relative", False), ("grid", False)],
+    [("projections", True), ("query", False), ("key", False), ("value", False), ("extent", False), ("grid", False)],
 )
 def test_the_kernel_refuses_layouts_its_tiles_do_not_read(monkeypatch, case, served):
-    """A refused call runs FlexAttention: a last axis of non-unit stride, or more batch rows times heads than the
-    launch grid's second axis holds."""
+    """A refused call runs FlexAttention: a last axis of non-unit stride, a relative extent off a multiple of 16, or
+    more batch rows times heads than the launch grid's second axis holds."""
     monkeypatch.setattr(flash, "is_tuned_device", lambda device: True)
     batch = 65535 // _HEADS + 1 if case == "grid" else 2
     tensors = {
         "query": _projected(batch, _HEADS, _HEAD_DIM),
         "key": _projected(batch, _KV_HEADS, _HEAD_DIM),
         "value": _projected(batch, _KV_HEADS, _HEAD_DIM),
-        "relative": _projected(batch, _HEADS, _EXTENT),
     }
     if case in tensors:
         tensors[case] = _strided_last_axis(tensors[case])
-    assert uses_relative_flash(*tensors.values()) is served
+    extent = _EXTENT + 1 if case == "extent" else _EXTENT
+    assert uses_relative_flash(*tensors.values(), extent) is served
 
 
 if __name__ == "__main__":

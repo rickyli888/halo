@@ -1,5 +1,5 @@
-"""The ``inkling2_relative_flex`` attention: Inkling 2's attention layers with the relative logits read per score at
-their compact ``[batch, heads, q_len, rel_extent]`` size, the sinks applied from the softmax normalizer, and
+"""The ``inkling2_relative_flex`` attention: Inkling 2's attention layers with the relative logits read per score from
+their factors, never at the dense ``[q_len, kv_len]`` size, the sinks applied from the softmax normalizer, and
 causality, the sliding window, padding and packed documents from each row's first keys. On CUDA in 16 bits the whole
 batch runs on the relative flash kernel (``HALO_INKLING2_RELATIVE_FLASH``), a full layer of unpacked rows with its far
 field on FA4 (``HALO_INKLING2_FAR_FIELD_FLASH``); otherwise compiled FlexAttention runs one block mask per row."""
@@ -19,6 +19,7 @@ from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
 
 from halo.env import env_flag
 from halo.kernels.relative_flash_attention import (
+    RelativeLogits,
     RowBounds,
     build_row_bounds,
     relative_flash_attention,
@@ -91,17 +92,15 @@ def _first_keys(position_ids: torch.Tensor, window: int | None, batch: int, leng
     return first
 
 
-def uses_relative_flash(
-    query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, position_bias: torch.Tensor
-) -> bool:
+def uses_relative_flash(query: torch.Tensor, key: torch.Tensor, value: torch.Tensor, extent: int) -> bool:
     return env_flag("HALO_INKLING2_RELATIVE_FLASH", True) and supports_relative_flash_attention(
-        query, key, value, position_bias
+        query, key, value, extent
     )
 
 
-def uses_far_field_flash(query: torch.Tensor, position_bias: torch.Tensor) -> bool:
+def uses_far_field_flash(query: torch.Tensor, extent: int) -> bool:
     """Whether a full layer's call the relative flash kernel takes runs the keys past its relative extent on FA4."""
-    return env_flag("HALO_INKLING2_FAR_FIELD_FLASH", True) and supports_far_field(query, position_bias)
+    return env_flag("HALO_INKLING2_FAR_FIELD_FLASH", True) and supports_far_field(query, extent)
 
 
 def _holds_one_document_per_row(position_ids: torch.Tensor, padding_mask: torch.Tensor | None) -> bool:
@@ -200,6 +199,11 @@ def _row_block_masks(
     return block_masks
 
 
+def _compact_logits(relative_logits: RelativeLogits) -> torch.Tensor:
+    """``[B, H, Q, rel_extent]``, a transposed ``[B, Q, H, rel_extent]``: the compiled graph guards on strides."""
+    return (relative_logits.states.transpose(1, 2) @ relative_logits.profiles).transpose(1, 2)
+
+
 def _relative_score_mod(position_bias: torch.Tensor):
     """Adds the ``[1, heads, q_len, rel_extent]`` logits' entry at each score's distance, none at or past
     ``rel_extent``."""
@@ -229,13 +233,13 @@ def inkling2_relative_flex_attention(
     scaling: float,
     dropout: float = 0.0,
     sliding_window: int | None = None,
-    position_bias: torch.Tensor | None = None,
+    position_bias: RelativeLogits | torch.Tensor | None = None,
     sinks: torch.Tensor | None = None,
     position_ids: torch.Tensor | None = None,
     **kwargs,
 ) -> tuple[torch.Tensor, None]:
-    """``query`` ``[B, H, Q, D]``, ``key``/``value`` ``[B, KV, Q, D]``, ``position_bias`` the compact
-    ``[B, H, Q, rel_extent]`` logits, ``sinks`` ``[B, H, Q, 1]``, ``attention_mask`` the 2D padding mask or None.
+    """``query`` ``[B, H, Q, D]``, ``key``/``value`` ``[B, KV, Q, D]``, ``position_bias`` the relative logits' factors,
+    ``sinks`` ``[B, H, Q, 1]``, ``attention_mask`` the 2D padding mask or None.
 
     The ``score_mod`` adds the bias entry at each score's distance, none at or past ``rel_extent``, so no
     ``[q_len, kv_len]`` bias or score plane is built. The sink column, logit ``sink`` and value zero, takes the share
@@ -269,22 +273,22 @@ def inkling2_relative_flex_attention(
             f"{INKLING2_RELATIVE_FLEX} serves Inkling 2's text attention layers, which pass both a relative bias and "
             f"sinks; this call passes one of them."
         )
-    extent = position_bias.shape[-1]
-    if position_bias.shape != (batch, query.shape[1], length, extent):
+    if not isinstance(position_bias, RelativeLogits):
         raise ValueError(
-            f"{INKLING2_RELATIVE_FLEX} reads the compact [batch, heads, q_len, rel_extent] relative logits, got "
+            f"{INKLING2_RELATIVE_FLEX} reads the relative logits as their factors, got a tensor of shape "
             f"{tuple(position_bias.shape)}: the relative-logits patch is not active on this layer."
         )
+    extent = position_bias.extent
     if position_ids is None:
         position_ids = torch.arange(length, device=query.device).unsqueeze(0)
         setattr(position_ids, RESTARTS_ATTR, False)
     if attention_mask is not None and attention_mask.dim() != 2:
         raise ValueError(f"{INKLING2_RELATIVE_FLEX} takes a 2D padding mask, got shape {tuple(attention_mask.shape)}.")
-    if uses_relative_flash(query, key, value, position_bias):
+    if uses_relative_flash(query, key, value, extent):
         if (
             sliding_window is None
             and _holds_one_document_per_row(position_ids, attention_mask)
-            and uses_far_field_flash(query, position_bias)
+            and uses_far_field_flash(query, extent)
         ):
             bounds = _row_bounds(position_ids, None, extent, batch, length)
             out = split_relative_flash_attention(
@@ -305,6 +309,7 @@ def inkling2_relative_flex_attention(
         )
         return out, None
     block_masks = _row_block_masks(position_ids, attention_mask, sliding_window, batch, length)
+    position_bias = _compact_logits(position_bias)
     padding = max(_MIN_ROW_LENGTH - length, 0)
     if padding:
         query, key, value = (torch.nn.functional.pad(t, (0, 0, 0, padding)) for t in (query, key, value))
@@ -392,7 +397,7 @@ def warm_inkling2_relative_flex_kernels(
         for position_ids, records_grad in itertools.product(layouts, (True, False)):
             # Laid out as the layers' projections emit them, which the kernels' specializations and the compiled
             # graph's guards key on.
-            query, key, value, position_bias, sinks = (
+            query, key, value, states, sinks = (
                 torch.zeros(1, seq, heads, width, device=device, dtype=dtype, requires_grad=records_grad).transpose(
                     1, 2
                 )
@@ -400,7 +405,7 @@ def warm_inkling2_relative_flex_kernels(
                     (call.heads, call.head_dim),
                     (call.kv_heads, call.head_dim),
                     (call.kv_heads, call.head_dim),
-                    (call.heads, call.extent),
+                    (call.heads, 1),
                     (call.heads, 1),
                 )
             )
@@ -412,7 +417,7 @@ def warm_inkling2_relative_flex_kernels(
                 None,
                 call.scaling,
                 sliding_window=call.window,
-                position_bias=position_bias,
+                position_bias=RelativeLogits(states, states.new_zeros(1, call.extent)),
                 sinks=sinks,
                 position_ids=position_ids,
             )

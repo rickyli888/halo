@@ -121,6 +121,12 @@ class _Layer(torch.nn.Module):
     training = True
 
 
+def _relative_logits(relative: torch.Tensor) -> flash.RelativeLogits:
+    """Full-rank ``[B, H, Q, extent]`` logits as factors: the states are the logits, the profiles the identity."""
+    extent = relative.shape[-1]
+    return flash.RelativeLogits(relative, torch.eye(extent, device=relative.device, dtype=relative.dtype))
+
+
 def _eager_attention(query, key, value, relative, sinks) -> torch.Tensor:
     """The eager path of one full-attention call: the dense relative bias gathered per distance, under a causal
     mask. Returns ``[B, Q, H, D]``."""
@@ -142,7 +148,14 @@ def _toolkit_attention(flash: bool):
     def attention(query, key, value, relative, sinks) -> torch.Tensor:
         with mock.patch.dict(os.environ, {"HALO_INKLING2_RELATIVE_FLASH": str(int(flash))}):
             out, _ = inkling2_relative_flex_attention(
-                _Layer(), query, key, value, None, scaling=query.shape[-1] ** -0.5, position_bias=relative, sinks=sinks
+                _Layer(),
+                query,
+                key,
+                value,
+                None,
+                scaling=query.shape[-1] ** -0.5,
+                position_bias=_relative_logits(relative),
+                sinks=sinks,
             )
         return out
 
@@ -327,7 +340,7 @@ def check_mini_batch_against_fp64(window: int | None) -> None:
             with mock.patch.dict(os.environ, {"HALO_INKLING2_RELATIVE_FLASH": str(int(flash_on))}):
                 out, _ = inkling2_relative_flex_attention(
                     _MiniLayer(), query, key, value, mask, scaling=head_dim**-0.5, sliding_window=window,
-                    position_bias=relative, sinks=sinks, position_ids=positions,
+                    position_bias=_relative_logits(relative), sinks=sinks, position_ids=positions,
                 )  # fmt: skip
             return out
 
@@ -375,7 +388,14 @@ def _full_layer_call(far_field: bool):
     def attention(query, key, value, relative, sinks):
         with mock.patch.dict(os.environ, {"HALO_INKLING2_FAR_FIELD_FLASH": str(int(far_field))}):
             out, _ = inkling2_relative_flex_attention(
-                _MiniLayer(), query, key, value, None, scaling=128**-0.5, position_bias=relative, sinks=sinks
+                _MiniLayer(),
+                query,
+                key,
+                value,
+                None,
+                scaling=128**-0.5,
+                position_bias=_relative_logits(relative),
+                sinks=sinks,
             )
         return out
 
