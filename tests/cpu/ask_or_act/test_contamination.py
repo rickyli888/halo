@@ -11,6 +11,11 @@ GRPO_ROW = {
     "completions": [[{"role": "assistant", "content": "convert ten kilometers to miles for my morning run today"}]],
     "rewards": [1.5],
 }
+PREFERENCE_ROW = {
+    "prompt": GRPO_ROW["prompt"],
+    "chosen": [{"role": "assistant", "content": "It falls on the first Friday of March."}],
+    "rejected": GRPO_ROW["completions"][0],
+}
 
 
 def test_an_identical_prompt_up_to_case_and_punctuation_is_an_exact_match():
@@ -28,8 +33,9 @@ def test_a_shared_phrase_counts_toward_containment_but_a_new_request_does_not():
     assert report["prompt_8gram_containment"]["share_above_0"] == 0.5
 
 
-def test_answers_count_only_toward_row_containment():
-    report = contamination.check([GRPO_ROW], {"e": "convert ten kilometers to miles for my morning run today"})
+@pytest.mark.parametrize("row", [GRPO_ROW, PREFERENCE_ROW], ids=["grpo", "preference"])
+def test_answers_count_only_toward_row_containment(row):
+    report = contamination.check([row], {"e": "convert ten kilometers to miles for my morning run today"})
     assert (report["prompt_8gram_containment"]["max"], report["row_8gram_containment"]["max"]) == (0.0, 1.0)
 
 

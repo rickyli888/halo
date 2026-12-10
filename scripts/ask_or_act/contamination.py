@@ -46,14 +46,15 @@ def grams(text: str, size: int = GRAM) -> set[tuple[str, ...]]:
 
 
 def training_texts(row: Mapping[str, object]) -> tuple[str, str]:
-    """(the prompt, the prompt with every answer) of an SFT row (``messages``) or an offline GRPO row (``prompt`` and
-    ``completions``)."""
+    """(the prompt, the prompt with every answer) of an SFT row (``messages``), an offline GRPO row (``prompt`` and
+    ``completions``) or a preference row (``prompt``, ``chosen`` and ``rejected``)."""
     if "messages" in row:
         turns = row["messages"]
         prompt = " ".join(turn["content"] for turn in turns if turn["role"] == "user")
         return prompt, " ".join(turn["content"] for turn in turns)
     prompt = " ".join(turn["content"] for turn in row["prompt"])
-    answers = " ".join(turn["content"] for completion in row["completions"] for turn in completion)
+    completions = row["completions"] if "completions" in row else (row["chosen"], row["rejected"])
+    answers = " ".join(turn["content"] for completion in completions for turn in completion)
     return prompt, f"{prompt} {answers}"
 
 
