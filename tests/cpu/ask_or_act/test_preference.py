@@ -76,10 +76,16 @@ def test_matched_prompts_lend_each_other_the_wrong_answer_the_model_never_gave()
     ]
 
 
-def test_the_model_s_own_wrong_answer_is_preferred_to_the_matched_prompt_s():
+def test_a_prompt_to_ask_about_rejects_the_model_s_own_guess_first():
     ask = _sample(ASK_ITEM, _completion(ASKS), _completion("Each person pays $24."))
     pairs = preference.preference_pairs([ACT_SAMPLE, ask])
     assert pairs[1]["rejected"][0]["content"] == "Each person pays $24."
+
+
+def test_a_clear_prompt_rejects_the_very_question_its_match_is_taught_to_ask():
+    act = _sample(ACT_ITEM, _completion(ANSWERS), _completion("Should I round it, and is tax included?"))
+    pairs = preference.preference_pairs([act, ASK_SAMPLE])
+    assert (pairs[0]["rejected"], pairs[1]["chosen"]) == ([{"role": "assistant", "content": ASKS}],) * 2
 
 
 def test_naming_a_problem_is_the_wrong_answer_to_the_consistent_twin():

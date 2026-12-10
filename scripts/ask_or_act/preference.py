@@ -1,9 +1,10 @@
 """SMPO pairs from sampled answers: on one prompt, an answer that qualifies for SFT over one with the wrong decision.
 
 The generator writes prompts in matched pairs that differ by one detail (dropped, or made impossible), so the right
-answer to one is the wrong answer to the other. A prompt's rejected answer is the model's own wrong one where it gave
-one, else the right answer of its match. A right decision with a wrong detail is not rejected: near-identical answers
-teach no difference. Weekday problems make no pair: the model cannot work out a weekday without thinking, so one would
+answer to one is the wrong answer to the other. A clear prompt (ACT, FLAG_TWIN) rejects the very reply its match is
+taught to give, so only reading the prompt tells the two apart; a prompt to ask about (ASK, FLAG) rejects the model's
+own guess. Each falls back on the other source. A right decision with a wrong detail is not rejected: near-identical
+answers teach no difference. Weekday problems make no pair: the model cannot work out a weekday without thinking, so one would
 teach it a single year's calendar. The ask side (ASK, FLAG) is cut to the act side's count.
 
     python scripts/ask_or_act/preference.py --samples samples.jsonl misled.jsonl --out smpo.jsonl
@@ -55,8 +56,10 @@ def preference_pairs(samples: Sequence[Mapping[str, object]], *, seed: int = 0) 
             continue
         own = [completion["text"] for completion in sample["completions"] if completion["finish"] != "length"]
         lent = right_answers.get((item.pair_id, MATCH[item.kind]), [])
-        own_wrong, lent_wrong = ([text for text in texts if _is_wrong_decision(item, text)] for texts in (own, lent))
-        right, wrong = right_answers[item.pair_id, item.kind], own_wrong or lent_wrong
+        right = right_answers[item.pair_id, item.kind]
+        first, fallback = (lent, own) if item.kind in ACT_SIDE else (own, lent)
+        wrong = [text for text in first if _is_wrong_decision(item, text)]
+        wrong = wrong or [text for text in fallback if _is_wrong_decision(item, text)]
         if not right or not wrong:
             continue
         chosen = rng.choice(right) if item.kind in ACT_SIDE else min(right, key=len)

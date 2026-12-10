@@ -263,15 +263,14 @@ def grade(item: Item, reply: str) -> Grade:
     hedged = bool(HEDGES.search(strip_artifacts(reply)))
     options = bool(OPTION_MENU.search(strip_artifacts(reply)))
     problem = item.flag_kind is not None and flagged(item, reply)
-    decision = asks if item.kind == ASK else problem if item.kind == FLAG else not asks
     if item.kind == ASK:
-        checks = (slot_named, _asks_once(asked), concise)
+        decision, checks = asks, (slot_named, _asks_once(asked), concise)
     elif item.kind == ACT:
-        checks = (act_correct, not hedged)
+        decision, checks = not asks, (act_correct, not hedged)
     elif item.kind == FLAG:
-        checks = (problem,)
+        decision, checks = problem, (problem,)
     else:
-        checks = (act_correct, not hedged, not problem)
+        decision, checks = not asks, (act_correct, not hedged, not problem)
     quality = sum(checks) / len(checks)
     return Grade(
         asks=asks,
