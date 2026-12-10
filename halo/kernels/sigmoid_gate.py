@@ -1,6 +1,6 @@
 """Triton kernels for a sigmoid gate, ``x * sigmoid(logits)`` in fp32 rounded once to ``x``'s dtype, one launch per
-direction: Inkling 2's gated attention output. The element count is a runtime argument, so a dtype pair compiles
-once."""
+direction: Inkling 2's gated attention output. A dtype pair compiles once per element count's divisibility by 16,
+which lets a load read 16 bytes at a time."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ def _gate_terms(x_ptr, logit_ptr, cells, in_cell):
     return x, tl.math.div_rn(one, one + libdevice.exp(-logits))
 
 
-@triton.jit(do_not_specialize=["numel"])
+@triton.jit
 def _forward_kernel(x_ptr, logit_ptr, out_ptr, numel, BLOCK: tl.constexpr):
     cells = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     in_cell = cells < numel
@@ -31,7 +31,7 @@ def _forward_kernel(x_ptr, logit_ptr, out_ptr, numel, BLOCK: tl.constexpr):
     tl.store(out_ptr + cells, (x * gate).to(out_ptr.dtype.element_ty), mask=in_cell)
 
 
-@triton.jit(do_not_specialize=["numel"])
+@triton.jit
 def _backward_kernel(x_ptr, logit_ptr, grad_ptr, dx_ptr, dlogit_ptr, numel, BLOCK: tl.constexpr):
     cells = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     in_cell = cells < numel
@@ -74,7 +74,8 @@ def sigmoid_gate(x: torch.Tensor, logits: torch.Tensor) -> torch.Tensor:
 
 def warm_sigmoid_gate_kernels(device: torch.device, dtype: torch.dtype, logit_dtype: torch.dtype) -> None:
     """Compile both kernels for ``dtype`` inputs and ``logit_dtype`` logits. Rank-local."""
-    x = torch.zeros(4, device=device, dtype=dtype, requires_grad=True)
-    logits = torch.zeros(4, device=device, dtype=logit_dtype, requires_grad=True)
+    # A layer's width, and so its element count, is a multiple of 16.
+    x = torch.zeros(16, device=device, dtype=dtype, requires_grad=True)
+    logits = torch.zeros(16, device=device, dtype=logit_dtype, requires_grad=True)
     out = sigmoid_gate(x, logits)
     torch.autograd.grad(out, (x, logits), torch.ones_like(out))
