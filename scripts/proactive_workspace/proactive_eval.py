@@ -353,7 +353,7 @@ class OpenAIBackend:
         self, episodes: Sequence[Episode], sampling: SamplingConfig, seed: int
     ) -> list[tuple[AssistantTurn, int]]:
         with ThreadPoolExecutor(self.concurrency) as pool:
-            return list(pool.map(lambda e: self._request(e, sampling, seed + e.turns), episodes))
+            return list(pool.map(lambda e: self._request(e, sampling, seed + e.seed * 1_000_003 + e.turns), episodes))
 
 
 # --- the run

@@ -83,5 +83,13 @@ def test_openai_backend_sends_earlier_analysis_where_the_server_reads_it():
     assert next(m for m in halo if m.get("tool_calls"))["content"] == "Check the day."
 
 
+def test_one_scenario_under_two_seeds_is_sampled_with_two_seeds(monkeypatch):
+    openai, sent = OpenAIBackend("http://x/v1", "m", concurrency=1), []
+    monkeypatch.setattr(openai, "_request", lambda episode, sampling, seed: sent.append(seed))
+    item = load_items("generate:eval:7:0")[0]
+    openai.step([Episode(materialize(item, seed), seed=seed) for seed in (0, 1)], SAMPLING, 0)
+    assert len(set(sent)) == 2
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
