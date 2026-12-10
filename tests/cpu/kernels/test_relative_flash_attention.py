@@ -114,7 +114,7 @@ def numerics_findings(**broken) -> list[str]:
         expected_grads = [grad.double() for grad in expected_grads]
         for leaf in leaves:
             leaf.grad = None
-        out = flash.relative_flash_attention(*_views(leaves), bounds, scale, banded=window is not None)
+        out = flash.relative_flash_attention(*_views(leaves), bounds, scale, reach=window or _LENGTH)
         out.backward(grad)
         names = ("out", "dq", "dk", "dv", "d_states", "d_sinks", "d_profiles")
         actuals = (out, *(leaf.grad for leaf in leaves))

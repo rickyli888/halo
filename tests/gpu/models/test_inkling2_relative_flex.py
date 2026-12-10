@@ -489,8 +489,8 @@ def _compiled_binaries() -> int:
 
 def check_warmup_covers_every_layer() -> None:
     """A tiny bf16 Inkling-2-Mini, whose sliding and full layers share heads, widths and relative extent and differ in
-    the window that picks the backward's tiles: after the warm-up, a packed row, a padded batch and a scoring pass
-    compile no flash binary."""
+    the window that picks the backward's tiles: after the warm-up, a packed row, a row within the extent, a
+    padded batch and a scoring pass compile no flash binary."""
     model = _model("inkling2_loop_text").bfloat16()
     _use(model, INKLING2_RELATIVE_FLEX)
     warm_inkling2_relative_flex_kernels(model, dtype=torch.bfloat16)
@@ -499,6 +499,7 @@ def check_warmup_covers_every_layer() -> None:
     position_ids = torch.cat([torch.arange(n, device=DEV) for n in DOCUMENTS]).unsqueeze(0)
     input_ids = torch.randint(3, model.config.vocab_size, (1, sum(DOCUMENTS)), device=DEV, generator=generator)
     _forward_backward(model, input_ids, position_ids=position_ids)
+    _forward_backward(model, input_ids[:, :12])
     input_ids = torch.randint(3, model.config.vocab_size, (3, LENGTH + 5), device=DEV, generator=generator)
     attention_mask = torch.ones_like(input_ids)
     attention_mask[1, -9:] = 0

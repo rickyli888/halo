@@ -346,9 +346,9 @@ def test_a_warmed_model_compiles_nothing_on_its_first_rows(frozen, family):
     calls: list = []
     with kernel_on_cpu(calls):
         warm_inkling2_relative_flex_kernels(model, dtype=torch.bfloat16, device=torch.device("cpu"))
-        # The tiny config's sliding and full layers differ only in their window, and the full layer also warms a
-        # one-document row: three layouts, each training and forward-only.
-        assert len(calls) == 6
+        # The tiny config's sliding and full layers differ only in their window. Both warm a packed row and one within
+        # the extent, the full layer a one-document row too: five layouts, each training and forward-only.
+        assert len(calls) == 10
         with mock.patch.object(torch._dynamo.config, "error_on_recompile", True):
             for row in rows:
                 for train in (True, False):
