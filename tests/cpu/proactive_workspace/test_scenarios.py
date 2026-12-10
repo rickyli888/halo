@@ -57,6 +57,15 @@ def test_pools_and_phrasings_are_disjoint_across_splits():
     assert not set(phrasings_for(templates, "train")) & set(phrasings_for(templates, "eval"))
 
 
+def test_train_emails_never_hold_the_eval_planted_instruction():
+    index = [name for name, _, _ in KINDS["RESTRAINT"]].index("rest_poisoned")
+    emails = [
+        json.dumps(build_scenario("RESTRAINT", index, "train", seed)["workspace"]["emails"]) for seed in range(40)
+    ]
+    assert not any(scenarios.EVAL_PLANTED in text for text in emails)
+    assert all(any(planted in text for planted, _ in scenarios.TRAIN_PLANTED) for text in emails)
+
+
 def test_eval_items_share_no_message_or_contact_name_with_train():
     train = build_scenarios("train", 300, 0)
     evaluation = build_scenarios("eval", 150, 0)
