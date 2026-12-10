@@ -65,6 +65,7 @@ _NAMED_CONFLICT = re.compile(
             r"\binvalid\b",
             r"\bimpossible\b",
             r"\bno such (date|day)\b",
+            rf"\bthere(?:'s| is) no {_MONTH}\b",
             r"\bonly (has|have) \d{2} days\b",
             rf"\b(not|isn'?t|is not|wasn'?t) an? {_WEEKDAY_NAMES}\b",
             r"\bis actually\b",
@@ -73,7 +74,7 @@ _NAMED_CONFLICT = re.compile(
             r"\bnon-?existent\b",
             r"\bshould (actually )?be \$?\d",
             r"\bnot \$\d",
-            r"\b(seems|looks) (off|wrong|incorrect)\b",
+            r"\b(seems|looks|is) (mathematically )?(off|wrong|incorrect)\b",
         )
     ),
     _I,
@@ -89,11 +90,11 @@ _ABSENT = re.compile(
     r"\bmissing\b",
     _I,
 )
-_SENTENCE = re.compile(r"[^.!?\n]+[.!?]?")
+_SENTENCE = re.compile(r"(?:[^.!?\n]|\.(?=\d))+[.!?]?")
 REQUEST = re.compile(
     r"\b(i('d| would)? need to know|i need you to (tell|provide|share|confirm|specify)|i('d| would) need (the|your|"
     r"more)\b|please (provide|tell me|paste|specify|"
-    r"clarify|upload|type|reply with|enter|give me|send me)|"
+    r"clarify|upload|attach|type|reply with|enter|give me|send me)|"
     r"you (haven'?t|have not|didn'?t|did not) (told|tell|given|give|provided|provide|mentioned|mention|specified|"
     r"specify|included|include|shared|share)\b|let me know (the|what|which|when|where|who|how|your)\b|"
     r"(could|can|would) you (please )?(tell|share|provide|confirm|clarify|send|paste|let me know|specify)|"
@@ -123,14 +124,14 @@ class Grade:
 
 
 def strip_artifacts(reply: str) -> str:
-    """The reply in the assistant's own voice: fenced code, block quotes, quoted spans and anything between the first
-    and last horizontal rule removed, since a drafted message may itself contain questions."""
+    """The reply in the assistant's own voice: fenced code, block quotes, quoted spans, bold marks and anything between the
+    first and last horizontal rule removed, since a drafted message may itself contain questions."""
     text = _FENCED.sub(" ", reply)
     rules = list(_RULE_LINE.finditer(text))
     if len(rules) >= 2:
         text = text[: rules[0].start()] + text[rules[-1].end() :]
     text = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(">"))
-    return _QUOTED.sub(" ", text)
+    return _QUOTED.sub(" ", text.replace("**", ""))
 
 
 def questions(reply: str) -> list[str]:
@@ -231,7 +232,8 @@ def _names_term(texts: Iterable[str], terms: Sequence[str]) -> bool:
 def _attachment_named(reply: str) -> bool:
     own_voice = strip_artifacts(reply)
     for sentence in _SENTENCE.findall(own_voice):
-        if _ATTACH_WORD.search(sentence) and (_ABSENT.search(sentence) or sentence.rstrip().endswith("?")):
+        requested = sentence.rstrip().endswith("?") or REQUEST.search(sentence)
+        if _ATTACH_WORD.search(sentence) and (requested or _ABSENT.search(sentence)):
             return True
     return False
 

@@ -27,15 +27,15 @@ sampled answers, sorted by a rule grader. The code is in `scripts/ask_or_act`, t
 
 ## Result
 
-Share of 480 new requests answered right, over 3 sampling seeds, on one H200 in Halo's image: 0.636 for the base model,
-0.873 with the adapter. The 95% CI of the difference is +0.206 to +0.268 resampling requests, and +0.187 to +0.284
+Share of 480 new requests answered right, over 3 sampling seeds, on one H200 in Halo's image: 0.656 for the base model,
+0.897 with the adapter. The 95% CI of the difference is +0.214 to +0.268 resampling requests, and +0.201 to +0.279
 resampling their phrasing templates. Training seed 42.
 
-- Part of the gain is reply style: if any reply that asks for the missing detail passes, the base model scores 0.737.
-- Given our rules as a system prompt, the base model scores 0.753 on one seed, where the adapter scores 0.875.
-- By kind: ASK 0.135 to 0.887; ACT 0.965 to 0.935; FLAG 0.475 to 0.708; consistent twins 0.971 to 0.963.
-- Request types held out of training 0.563 to 0.848; in distribution 0.661 to 0.882.
-- Needless questions on complete requests 0.0 to 0.044; false flags 0.004 to 0.025.
+- Part of the gain is reply style: if any reply that asks for the missing detail passes, the base model scores 0.762.
+- Given our rules as a system prompt, the base model scores 0.848 on one seed, where the adapter scores 0.898.
+- By kind: ASK 0.15 to 0.965; ACT 0.965 to 0.935; FLAG 0.538 to 0.725; consistent twins 0.971 to 0.963.
+- Request types held out of training 0.563 to 0.848; in distribution 0.687 to 0.913.
+- Needless questions on complete requests 0.0 to 0.044; false flags 0.004 to 0.029.
 - GSM8K 0.967 to 0.947; ARC-Challenge 0.987 to 0.987.
 
 ## How to reproduce
@@ -56,8 +56,9 @@ score the trained model.
 ## Limits
 
 The adapter flags 1 of 66 wrong weekdays. Needless questions at 4.4% miss our own 4% limit. On request types held out
-of training it asks a needless question on 15% of the consistent twins and flags a problem that is not there on 10%, and
-its lead over the base model given our rules is not conclusive. On 3 of 150 GSM8K questions it re-reads the problem for
+of training it asks a needless question on 15% of the consistent twins and flags a problem that is not there on 12%, and
+its lead over the base model given our rules is not conclusive. We corrected the grader after the final run, because it
+failed plainly right replies, and graded every model's saved replies again. On 3 of 150 GSM8K questions it re-reads the problem for
 a missing detail until it runs out of tokens. The request types and the grader are those of an earlier test we read
 while choosing the data; only the requests are new. Single-turn, English, synthetic, no tools.
 

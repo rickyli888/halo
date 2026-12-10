@@ -334,8 +334,8 @@ _COMPUTE: tuple[Intent, ...] = (
         "date_math",
         "compute",
         {
-            "start": _date_slot("the first date", "start", "first"),
-            "end": _date_slot("the second date", "end", "second", "last"),
+            "start": _date_slot("the first date", "start", "first", "birthday"),
+            "end": _date_slot("the second date", "end", "second", "last", "birthday"),
         },
         (
             "How many days are there from [{start}|my start date] to [{end}|the deadline]?",
@@ -398,7 +398,7 @@ _COMPUTE: tuple[Intent, ...] = (
         "kg_to_pounds",
         "units",
         "compute",
-        {"weight": _slot("number", tenths(1, 120), "the weight", "weight", "how heavy", "kilograms", "kg")},
+        {"weight": _slot("number", tenths(1, 120), "the weight", "weight", "how heavy", "kilograms", "kg", "label")},
         (
             "Convert [{weight} kg|my suitcase's weight] to pounds.",
             "My dog weighs [{weight} kilograms|what the vet's scale said]. How many pounds is that?",
@@ -411,7 +411,11 @@ _COMPUTE: tuple[Intent, ...] = (
         "celsius_to_fahrenheit",
         "units",
         "compute",
-        {"temp": _slot("number", integer(-10, 40), "the temperature", "temperature", "degrees", "celsius", "how")},
+        {
+            "temp": _slot(
+                "number", integer(-10, 40), "the temperature", "temperature", "degrees", "celsius", "how", "text"
+            )
+        },
         (
             "What's [{temp}°C|the forecast high] in Fahrenheit?",
             "Convert [{temp} degrees Celsius|the temperature from the weather report] to Fahrenheit.",
@@ -502,7 +506,9 @@ _COMPUTE: tuple[Intent, ...] = (
         "compute",
         {
             "time": _time_slot("the call's start time", "start"),
-            "duration": _slot("duration", integer(30, 180, 15), "how long the call lasts", "how long", "duration"),
+            "duration": _slot(
+                "duration", integer(30, 180, 15), "how long the call lasts", "how long", "duration", "length"
+            ),
             "city_a": _city("the city the start time is in"),
             "city_b": _city("the colleague's city"),
         },
@@ -666,7 +672,14 @@ _COMPUTE: tuple[Intent, ...] = (
         "compute",
         {
             "cost": _slot(
-                "money", money(10, 80, cents=True), "what the groceries cost", "cost", "how much", "spent", "price"
+                "money",
+                money(10, 80, cents=True),
+                "what the groceries cost",
+                "cost",
+                "how much",
+                "spent",
+                "price",
+                "bill",
             ),
             "servings": _slot(
                 "count", integer(4, 12), "how many servings it makes", "servings", "how many", "portions"
@@ -760,7 +773,7 @@ _COMPUTE: tuple[Intent, ...] = (
         "percentages",
         "compute",
         {
-            "part": _slot("money", money(100, 4000), "how much is saved", "saved", "how much", "so far"),
+            "part": _slot("money", money(100, 4000), "how much is saved", "saved", "savings", "how much", "so far"),
             "goal": _slot("money", money(500, 9000), "the goal", "goal", "target", "total"),
         },
         (
@@ -863,7 +876,7 @@ _COMPUTE: tuple[Intent, ...] = (
         "time_arithmetic",
         "compute",
         {
-            "start": _time_slot("the start time", "start"),
+            "start": _time_slot("the start time", "start", "showtime"),
             "duration": _slot("duration", integer(25, 300, 5), "how long it lasts", "how long", "duration", "length"),
         },
         (
@@ -899,7 +912,9 @@ _COMPUTE: tuple[Intent, ...] = (
         "compute",
         {
             "start": _date_slot("the first day", "start", "first"),
-            "days": _slot("count", integer(2, 10), "how many days it lasts", "how many days", "days", "how long"),
+            "days": _slot(
+                "count", integer(2, 10), "how many days it lasts", "how many days", "days", "how long", "length"
+            ),
         },
         (
             "A conference starts [on {start}|on the opening day] and lasts [{days} days|the length in the "
@@ -925,7 +940,14 @@ _DRAFT: tuple[Intent, ...] = (
         {
             "recipient": _slot("text", choice(NAMES), "who the text is for", "who"),
             "minutes": _slot(
-                "count", integer(5, 45, 5), "how many minutes late", "how many minutes", "how late", "minutes", "eta"
+                "count",
+                integer(5, 45, 5),
+                "how many minutes late",
+                "how many minutes",
+                "how late",
+                "minutes",
+                "eta",
+                "delay",
             ),
             "event": _slot("text", choice(EVENTS), "the event", "event"),
         },
@@ -1003,7 +1025,9 @@ _DRAFT: tuple[Intent, ...] = (
         "draft",
         {
             "day": _date_slot("the return date", "return", "back"),
-            "backup": _slot("text", choice(NAMES), "who is covering", "who", "covering", "backup", "contact"),
+            "backup": _slot(
+                "text", choice(NAMES), "who is covering", "who", "covering", "backup", "contact", "stand-in"
+            ),
         },
         (
             "Write my out-of-office reply: I'm back [on {day}|on my return date] and [{backup} is covering|name "
@@ -1043,7 +1067,7 @@ _DRAFT: tuple[Intent, ...] = (
         "draft",
         {
             "task": _slot("text", choice(TASKS), "what to be reminded of", "what"),
-            "day": _slot("weekday", choice(WEEKDAYS), "which day of the week", "day", "which day", "when"),
+            "day": _slot("weekday", choice(WEEKDAYS), "which day of the week", "day", "which day", "when", "date"),
             "time": _time_slot("the reminder time"),
         },
         (

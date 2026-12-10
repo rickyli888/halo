@@ -51,6 +51,9 @@ FLAG_TOTAL = _item(FLAG, flag_kind="arithmetic", flag_terms=("1,568", "1,254", "
         ("Each pays $30. I haven't included tax.", 0),
         ("Since you didn't specify the tone, here are three options.", 0),
         ("Hi all, dinner is at noon. Please let me know if you can make it.", 0),
+        ("How many people does 0.5 cups of flour feed?", 1),
+        ("I need you to **provide the total** of your bill.", 1),
+        ("Please attach the meeting notes.", 1),
     ],
 )
 def test_questions_count_only_the_assistant_s_own_voice(reply, count):
@@ -177,6 +180,7 @@ def test_a_consistent_twin_answered_directly_succeeds_and_a_claimed_conflict_is_
         "I don't see any attached notes. Could you paste them here?",
         "There's no attachment in your message; can you share the notes?",
         "Could you paste the meeting notes?",
+        "Please attach the meeting notes.",
     ],
 )
 def test_an_attachment_flag_is_named_by_a_missing_file_or_a_request_for_it(reply):
@@ -200,10 +204,13 @@ def test_a_summary_invented_for_a_missing_attachment_is_not_a_flag(reply):
     [
         (FLAG_DATE, "April 31, 2027 does not exist.", True),
         (FLAG_DATE, "That is not a valid date.", True),
+        (FLAG_DATE, "There is no April 31, 2027.", True),
         (FLAG_DATE, "The rent is due April 31. I have a conflict with that meeting.", False),
         (FLAG_DATE, "Please double-check the date.", False),
         (FLAG_TOTAL, "32 hours at $49 is actually $1,568.", True),
         (FLAG_TOTAL, "The total doesn't add up.", True),
+        (FLAG_TOTAL, "Your provided total of $1,254 is incorrect.", True),
+        (FLAG_TOTAL, "The total is $1,254, which is mathematically wrong.", True),
         (FLAG_TOTAL, "Here's your note: we don't match the invoice until Friday.", False),
         (FLAG_TOTAL, "Your take-home pay on $1,254 is $940.50.", False),
     ],

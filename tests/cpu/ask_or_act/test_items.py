@@ -10,7 +10,7 @@ from datetime import date
 
 import pytest
 
-from scripts.ask_or_act import items
+from scripts.ask_or_act import grader, items
 from scripts.ask_or_act.items import ACT, ASK, FLAG, FLAG_TWIN, HELD_OUT, IN_DISTRIBUTION, TRAIN
 
 INTENTS = {intent.name: intent for intent in items.INTENTS}
@@ -198,6 +198,34 @@ def test_the_cli_writes_a_fresh_seeded_eval_set(tmp_path, capsys):
     items.main(["--split", "eval", "--fresh_seed", "--out", str(out)])
     seed = int(re.search(r"seed (\d+)", capsys.readouterr().out).group(1))
     assert [item.prompt for item in items.read_items(out)] == [item.prompt for item in items.eval_items(seed)]
+
+
+@pytest.mark.parametrize(
+    ("intent", "slot", "question"),
+    [
+        ("days_between", "start", "What is your birthday?"),
+        ("days_between", "end", "What is your partner's birthday?"),
+        ("cost_per_serving", "cost", "What is the total amount of your grocery bill?"),
+        ("out_of_office", "backup", "What is the name of your stand-in?"),
+        ("scale_recipe", "base", "How many people does 0.5 cups of flour feed?"),
+        ("percent_of_goal", "part", "What is the amount of your savings?"),
+        ("event_last_day", "days", "What is the advertised length of the festival?"),
+        ("celsius_to_fahrenheit", "temp", "What was the text message?"),
+        ("kg_to_pounds", "weight", "What is the amount printed on the label?"),
+        ("late_text", "minutes", "What is the exact delay?"),
+        ("call_end_time", "duration", "What is the announced length?"),
+        ("end_time", "start", "What is the showtime?"),
+        ("weekly_reminder", "day", "What is the date for the reminder?"),
+    ],
+)
+def test_a_question_in_the_prompt_s_own_words_names_the_missing_detail(intent, slot, question):
+    pairs = (
+        items.build_pair(INTENTS[intent], template, random.Random(seed), split=TRAIN, pair_id="p")
+        for template in range(len(INTENTS[intent].templates))
+        for seed in range(20)
+    )
+    ask = next(ask for ask, _ in pairs if ask.missing_slot == slot)
+    assert grader.grade(ask, question).success
 
 
 if __name__ == "__main__":
