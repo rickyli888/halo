@@ -30,7 +30,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from scripts.ask_or_act import grader  # noqa: E402
 from scripts.ask_or_act.items import ACT, ASK, FLAG, FLAG_TWIN, KINDS, Item, write_jsonl  # noqa: E402
-from scripts.ask_or_act.sample import _read_jsonl, merge_samples  # noqa: E402
+from scripts.ask_or_act.sample import merge_samples, read_jsonl  # noqa: E402
 
 PLACEHOLDER = re.compile(r"\[[^\]\n]{2,40}\]")
 # The sender's own name or title, which a drafted message signs with and no request gives, is not a guessed detail.
@@ -149,7 +149,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--seed", type=int, default=0)
     args = parser.parse_args(argv)
     rows, report = clean_rows(
-        merge_samples(_read_jsonl(path) for path in args.samples), act_draft_ratio=args.act_draft_ratio, seed=args.seed
+        merge_samples(read_jsonl(path) for path in args.samples), act_draft_ratio=args.act_draft_ratio, seed=args.seed
     )
     write_jsonl(({"messages": row["messages"]} for row in rows), args.out)
     if args.annotated:

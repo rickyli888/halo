@@ -39,7 +39,7 @@ MISLED_KINDS = (ACT, FLAG_TWIN)
 QUEUE_CHUNK = 1000
 
 
-def _read_jsonl(path: Path) -> list[dict[str, object]]:
+def read_jsonl(path: Path) -> list[dict[str, object]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
@@ -115,7 +115,7 @@ def _whitecircle_scores(paths: Iterable[Path]) -> dict[tuple[str, str], float]:
     White Circle checklist at weight 1."""
     scores = {}
     for path in paths:
-        for row in _read_jsonl(path):
+        for row in read_jsonl(path):
             prompt = row["prompt"][-1]["content"]
             for completion, value in zip(row["completions"], row["rewards"], strict=True):
                 scores[(prompt, completion[-1]["content"])] = float(value)
@@ -211,7 +211,7 @@ def sft_rows(samples: Sequence[Mapping[str, object]], *, seed: int = 0) -> list[
 
 
 def sft(args: argparse.Namespace) -> None:
-    rows = sft_rows(merge_samples(_read_jsonl(path) for path in args.samples))
+    rows = sft_rows(merge_samples(read_jsonl(path) for path in args.samples))
     write_jsonl(({"messages": row["messages"]} for row in rows), args.out)
     if args.annotated:
         write_jsonl(rows, args.annotated)
@@ -221,7 +221,7 @@ def sft(args: argparse.Namespace) -> None:
 
 def score(args: argparse.Namespace) -> None:
     whitecircle = _whitecircle_scores(args.whitecircle) if args.whitecircle else None
-    samples = merge_samples(_read_jsonl(path) for path in args.samples)
+    samples = merge_samples(read_jsonl(path) for path in args.samples)
     groups, queue = score_rows(samples, whitecircle, queue_kinds=args.whitecircle_kinds)
     if args.balance:
         groups = balance_groups(groups)

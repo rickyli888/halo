@@ -1,0 +1,2 @@
+{"prompt": [{"role": "user", "content": "Split the bill 4 ways with a tip. How much each?"}], "chosen": [{"role": "assistant", "content": "What is the bill total?"}], "rejected": [{"role": "assistant", "content": "Each person pays $30."}]}
+{"prompt": [{"role": "user", "content": "Split a $100 bill 4 ways with a 20% tip. How much each?"}], "chosen": [{"role": "assistant", "content": "Each person pays $30."}], "rejected": [{"role": "assistant", "content": "Would you like to include tax?"}]}

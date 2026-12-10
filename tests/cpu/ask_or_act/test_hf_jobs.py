@@ -105,7 +105,7 @@ def test_the_pair_job_refuses_to_run_without_an_adapter():
         hf_jobs.step_command("pair", "v1", ["--seeds", "0"])
 
 
-@pytest.mark.parametrize("step", ["train", "sft"])
+@pytest.mark.parametrize("step", sorted(hf_jobs.TRAINING))
 @pytest.mark.parametrize("script_args", [("--max_length", "512"), ("--max_length=512", "3")])
 def test_a_training_override_the_trainer_would_refuse_is_refused_before_the_job_is_submitted(step, script_args):
     with pytest.raises(SystemExit, match="--key=value"):

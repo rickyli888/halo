@@ -34,13 +34,22 @@ CHECKOUT = "/ft"
 OUTPUTS = "/outputs"
 DEFAULT_BUCKET = "rickyli888/halo-ft-gemma"
 # The longest each step may run unless --timeout says otherwise: a cap on its bill.
-TIMEOUTS = {"eval": "45m", "pair": "75m", "sample": "90m", "train": "75m", "sft": "45m", "whitecircle": "3h"}
+TIMEOUTS = {
+    "eval": "45m",
+    "pair": "75m",
+    "sample": "90m",
+    "train": "75m",
+    "sft": "45m",
+    "smpo": "45m",
+    "whitecircle": "3h",
+}
 FLAVORS = {
     "eval": "h200",
     "pair": "h200",
     "sample": "h200",
     "train": "h200x2",
     "sft": "h200x2",
+    "smpo": "h200x2",
     "whitecircle": "cpu-upgrade",
 }
 SECRETS = {"whitecircle": ("HF_TOKEN", "WHITECIRCLE_API_KEY")}
@@ -59,10 +68,16 @@ TRAINING = {
         "examples/sft/gemma4/gemma4-26b-a4b-ask-or-act-lora-ep2.yaml",
         "scripts/ask_or_act/sample/sft.jsonl",
     ),
+    "smpo": (
+        "smpo",
+        "scripts/training/preference/smpo.py",
+        "examples/preference/gemma4/smpo-gemma4-26b-a4b-ask-or-act-lora-ep2.yaml",
+        "scripts/ask_or_act/sample/smpo.jsonl",
+    ),
 }
 HUB_BASE = "google/gemma-4-26B-A4B-it"
-# The sanity sample an SFT job runs on its adapter before any full eval is paid for.
-SFT_SANITY_ARGS = ("--kinds", "act", "--limit", "20", "--panels", "gsm8k", "--panel_size", "20", "--seeds", "0")
+# The sanity sample an SFT or SMPO job runs on its adapter before any full eval is paid for.
+SANITY_ARGS = ("--kinds", "act", "--limit", "20", "--panels", "gsm8k", "--panel_size", "20", "--seeds", "0")
 
 
 def step_command(step: str, name: str, script_args: Sequence[str]) -> str:
@@ -120,7 +135,7 @@ def step_command(step: str, name: str, script_args: Sequence[str]) -> str:
         f"python -c \"import json,sys; p=sys.argv[1]+'/adapter_config.json'; c=json.load(open(p)); "
         f"c['base_model_name_or_path']='{HUB_BASE}'; json.dump(c,open(p,'w'),indent=2)\" \"$adapter\" && "
         f'python scripts/ask_or_act/eval_proactive.py run --adapter "$adapter" '
-        f"--output_dir {OUTPUTS}/eval/{name}-sanity {shlex.join(SFT_SANITY_ARGS)}"
+        f"--output_dir {OUTPUTS}/eval/{name}-sanity {shlex.join(SANITY_ARGS)}"
     )
 
 
