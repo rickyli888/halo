@@ -72,7 +72,7 @@ TRAINING = {
         "smpo",
         "scripts/training/preference/smpo.py",
         "examples/preference/gemma4/smpo-gemma4-26b-a4b-ask-or-act-lora-ep2.yaml",
-        "scripts/ask_or_act/sample/smpo.jsonl",
+        "rickyli888/ft-gemma-ask-or-act-pairs",
     ),
 }
 HUB_BASE = "google/gemma-4-26B-A4B-it"

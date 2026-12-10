@@ -24,9 +24,9 @@ lora_target_modules:               # attention only; expert projections need EP 
 - v_proj
 - o_proj
 
-# --- Dataset: preference.py's output ---
+# --- Dataset: preference.py's pairs, as published ---
 dataset:
-- scripts/ask_or_act/sample/smpo.jsonl
+- rickyli888/ft-gemma-ask-or-act-pairs
 
 # --- SMPO Hyperparameters ---
 beta: 1.0

@@ -64,7 +64,11 @@ def test_steps_that_run_halo_use_the_halo_image(step):
 def test_each_recipe_still_names_the_placeholder_its_job_replaces(step):
     _, _, recipe, placeholder = hf_jobs.TRAINING[step]
     assert f"\n- {placeholder}\n" in (hf_jobs.REPO_ROOT / recipe).read_text()
-    assert (hf_jobs.REPO_ROOT / placeholder).stat().st_size > 0
+
+
+@pytest.mark.parametrize("step", ["sft", "train"])
+def test_a_recipe_that_names_a_local_sample_has_it(step):
+    assert (hf_jobs.REPO_ROOT / hf_jobs.TRAINING[step][3]).stat().st_size > 0
 
 
 def test_the_sft_placeholder_rows_carry_the_recipe_s_conversation_field():
