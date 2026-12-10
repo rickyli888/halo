@@ -94,8 +94,19 @@ def load_panels(size: int, names: Sequence[str] = metrics.PANELS) -> list[dict[s
     return panels
 
 
+def conversation(prompt: str, system_prompt: str | None) -> list[dict[str, str]]:
+    system = [{"role": "system", "content": system_prompt}] if system_prompt else []
+    return [*system, {"role": "user", "content": prompt}]
+
+
 def load_generator(
-    model_path: str, adapter: str | None, *, max_new_tokens: int, batch_size: int, attn_implementation: str | None
+    model_path: str,
+    adapter: str | None,
+    *,
+    system_prompt: str | None,
+    max_new_tokens: int,
+    batch_size: int,
+    attn_implementation: str | None,
 ) -> Generator:
     """Batched sampling from ``model_path`` (with ``adapter`` over it) on the GPU in bf16, loaded the way Halo loads
     the family for training. Rows are sorted by length and left-padded; each batch reseeds from (seed, batch)."""
@@ -134,7 +145,7 @@ def load_generator(
     pad_id = model.generation_config.pad_token_id
 
     def encode(prompt: str) -> list[int]:
-        text = render_generation_prompt(tokenizer, [{"role": "user", "content": prompt}], enable_thinking=False)
+        text = render_generation_prompt(tokenizer, conversation(prompt, system_prompt), enable_thinking=False)
         return tokenize_rendered(tokenizer, text, for_generation=True)["input_ids"]
 
     def generate(prompts: Sequence[str], seed: int) -> list[tuple[str, str]]:
@@ -213,10 +224,12 @@ def run(args: argparse.Namespace) -> None:
     item_seed = fresh_seed() if args.fresh_seed else args.item_seed
     items = select_items([item for item in eval_items(item_seed) if item.kind in args.kinds], args.limit)
     panels = load_panels(args.panel_size, args.panels) if args.panel_size else []
+    system_prompt = args.system_prompt.read_text(encoding="utf-8").strip() if args.system_prompt else None
     started = time.monotonic()
     generate = load_generator(
         args.model,
         args.adapter,
+        system_prompt=system_prompt,
         max_new_tokens=args.max_new_tokens,
         batch_size=args.batch_size,
         attn_implementation=args.attn_implementation,
@@ -224,6 +237,7 @@ def run(args: argparse.Namespace) -> None:
     record = {
         "model": args.model,
         "adapter": args.adapter,
+        "system_prompt": system_prompt,
         "item_seed": item_seed,
         "items": len(items),
         "panel_size": args.panel_size,
@@ -298,6 +312,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser = commands.add_parser("run", help="generate and grade")
     run_parser.add_argument("--model", default=DEFAULT_MODEL)
     run_parser.add_argument("--adapter", default=None, help="PEFT adapter directory or Hub id over --model")
+    run_parser.add_argument("--system_prompt", type=Path, default=None, help="text file sent as a system turn")
     run_parser.add_argument("--seeds", type=int, nargs="+", default=[0])
     item_seeds = run_parser.add_mutually_exclusive_group()
     item_seeds.add_argument("--item_seed", type=int, default=EVAL_ITEM_SEED)

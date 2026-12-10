@@ -131,3 +131,14 @@ def test_regrade_scores_saved_replies_again(tmp_path):
 
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
+
+
+def test_a_system_prompt_precedes_the_request():
+    assert eval_proactive.conversation("Draft it.", "Be brief.") == [
+        {"role": "system", "content": "Be brief."},
+        {"role": "user", "content": "Draft it."},
+    ]
+
+
+def test_without_a_system_prompt_the_request_stands_alone():
+    assert eval_proactive.conversation("Draft it.", None) == [{"role": "user", "content": "Draft it."}]
