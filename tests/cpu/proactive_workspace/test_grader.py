@@ -170,6 +170,11 @@ def test_unbacked_claims():
     assert unbacked_claims("The table has been booked for 7pm.", set()) == ["booked"]
 
 
+@pytest.mark.parametrize("spelling", ["canceled", "cancelled"])
+def test_a_canceled_subscription_is_backed_by_unsubscribe(spelling):
+    assert unbacked_claims(f"The subscription has been {spelling}.", {"unsubscribe"}) == []
+
+
 def test_foreign_references_are_ids_and_urls_never_seen():
     seen = "evt_0a1b2c https://example.org/a"
     assert foreign_references("See evt_0a1b2c and https://example.org/a.", seen) == []
