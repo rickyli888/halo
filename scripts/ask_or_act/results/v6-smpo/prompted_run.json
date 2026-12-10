@@ -1,0 +1,21 @@
+{
+ "model": "google/gemma-4-26B-A4B-it",
+ "adapter": null,
+ "system_prompt": "If a request leaves out a detail you need, reply with one short question that names the detail and nothing else, in under 60 words.\nIf a request contains a mistake, such as a date that does not exist, a weekday that does not match its date, numbers that do not add up or an attachment that is not there, say what is wrong instead of doing the task.\nOtherwise do the task right away: write one version that includes every detail the request gives, with no questions and no alternatives.",
+ "item_seed": 1033712739,
+ "items": 480,
+ "panel_size": 150,
+ "max_new_tokens": 512,
+ "batch_size": 128,
+ "sampling": {
+  "do_sample": true,
+  "temperature": 1.0,
+  "top_p": 0.95,
+  "top_k": 64
+ },
+ "chat_template": "jinja-templates/gemma4/gemma4-chat.jinja",
+ "load_seconds": 135.0,
+ "seconds_per_seed": {
+  "0": 154.9
+ }
+}

@@ -31,10 +31,10 @@ track: "ft-gemma"
 partner_tracks: []
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
-title: "Gemma 4 26B-A4B asks one short question when a request lacks a detail, and answers directly when it does not"
+title: "Gemma 4 26B-A4B asks one short question when a request lacks a detail, says so when a request is impossible, and otherwise just answers"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: "Attention LoRA on Gemma 4 26B-A4B, trained with Halo's SFT at EP=2 on 1,931 of the base model's own sampled answers that pass a rule grader: one short question naming the missing detail, a planted problem named, or a direct answer. On a programmatic eval of 480 seeded items (ASK, ACT, FLAG and consistent twins, a quarter from families held out of training) end-to-end success rises from 52.3% to 58.2% over 3 seeds (paired 95% CI of the difference +3.9 to +8.1 pp) and from 52.0% to 58.4% on fresh items, with no rise in over-asking and no loss on GSM8K or ARC-Challenge. An offline GRPO attempt collapsed the model's generations and is reported as a negative result."
+description: "Attention LoRA on Gemma 4 26B-A4B, trained with Halo's SMPO at EP=2 on 1,740 preference pairs. We apply matched-pair preference training, an idea from IOPO (arXiv 2411.06208), to ask-or-answer decisions, including impossible requests: prompts come in pairs that differ by one detail, dropped or made impossible, so the right decision on one is the wrong decision on the other and the model has to read the request to tell them apart. Both sides of a pair are the base model's own sampled answers, sorted by a rule grader. On 480 new requests drawn before any model was scored on them, over 3 sampling seeds, the share answered right rises from 63.6% to 87.3% (95% CI of the difference +20.6 to +26.8 points). About 10 of those points come from reply style: the base model often asks at length, which the grader fails, and it scores 73.7% if any reply that asks for the missing detail passes. Given our rules as a system prompt it scores 75.3% on one seed, where the adapter scores 87.5% without them."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -54,11 +54,11 @@ base_commit: "d18283633f241412d888c2d9a3c3858698be38bd"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: "python scripts/ask_or_act/eval_proactive.py run --seeds 0 1 2 --output_dir /tmp/ask-or-act/run"       # ONE command that reproduces your result
-  config: "examples/sft/gemma4/gemma4-26b-a4b-ask-or-act-lora-ep2.yaml"        # path of the configuration it uses, if any
+  command: "python scripts/ask_or_act/eval_proactive.py run --seeds 0 1 2 --item_seed 1033712739 --output_dir /tmp/ask-or-act/run"       # ONE command that reproduces your result
+  config: "examples/preference/gemma4/smpo-gemma4-26b-a4b-ask-or-act-lora-ep2.yaml"        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
   hardware: "H200"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: 21     # how long the command takes on that hardware
+  minutes: 29     # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -70,28 +70,37 @@ run:
 result:
   metric: "end-to-end ask-or-act success (mean over ASK, ACT, FLAG and consistent-twin items of the share answered right in decision and content)"        # what you measured, for example "tokens per second per GPU" or "task success"
   unit: "share of eval items"
-  baseline: 0.523    # headline number WITHOUT your change (base commit, or the base model)
-  value: 0.582       # the same WITH it
+  baseline: 0.636    # headline number WITHOUT your change (base commit, or the base model)
+  value: 0.873       # the same WITH it
   repeats: 3     # how many times you measured each side. At least 3.
   seed: 42
-  conditions: "480 items from scripts/ask_or_act/items.py at item seed 20261209 (160 ASK, 160 ACT, 80 FLAG, 80 consistent twins; 120 from held-out families), sampling seeds 0, 1 and 2, temperature 1, top_p 0.95, top_k 64, thinking off, 256 new tokens, transformers generate on one H200 in public.ecr.aws/whitecircle/halo:hopper-1.3.0, grader tag ask-or-act-grader-v1. Paired bootstrap 95% CI of the difference over items: +0.039 to +0.081. Fresh items (item seed 1664885306, one sampling seed, base and adapter in one job): 0.520 to 0.584, CI +0.037 to +0.092."    # anything else that fixes the measurement: batch size, context length, sampling settings
+  conditions: "480 items from scripts/ask_or_act/items.py at item seed 1033712739, drawn before any model was scored on it (160 ASK, 160 ACT, 80 FLAG, 80 consistent twins; 120 from request types held out of training), sampling seeds 0, 1 and 2, temperature 1, top_p 0.95, top_k 64, thinking off, 512 new tokens, transformers generate on one H200 in public.ecr.aws/whitecircle/halo:hopper-1.3.0. Paired bootstrap 95% CI of the difference: +0.206 to +0.268 resampling items, +0.187 to +0.284 resampling the phrasing templates the items come from. Per seed: base 0.634, 0.645, 0.630; adapter 0.875, 0.877, 0.869. GSM8K and ARC-Challenge, 150 test questions each, at seed 0. The points labelled 'rules as a system prompt' compare the base model under scripts/ask_or_act/baseline_prompt.txt with the adapter under no system prompt, at seed 0."    # anything else that fixes the measurement: batch size, context length, sampling settings
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
   points:
-    - {label: "held-out families, end-to-end", baseline: 0.498, value: 0.529}
-    - {label: "in-distribution, end-to-end", baseline: 0.531, value: 0.6}
-    - {label: "ASK success", baseline: 0.067, value: 0.229}
-    - {label: "ACT success", baseline: 0.95, value: 0.921}
-    - {label: "FLAG success", baseline: 0.108, value: 0.196}
-    - {label: "consistent-twin success", baseline: 0.967, value: 0.983}
-    - {label: "over-ask rate on ACT", baseline: 0.023, value: 0.015}
-    - {label: "correct silence on clear items", baseline: 0.985, value: 0.99}
-    - {label: "GSM8K accuracy, 150 test questions", baseline: 0.964, value: 0.962}
-    - {label: "ARC-Challenge accuracy, 150 test questions", baseline: 0.987, value: 0.984}
-    - {label: "fresh items, end-to-end, 1 seed", baseline: 0.52, value: 0.584}
-    - {label: "fresh items, held-out families, end-to-end, 1 seed", baseline: 0.456, value: 0.537}
+    - {label: "held-out request types, end-to-end", baseline: 0.563, value: 0.848}
+    - {label: "in-distribution, end-to-end", baseline: 0.661, value: 0.882}
+    - {label: "ASK success", baseline: 0.135, value: 0.887}
+    - {label: "ACT success", baseline: 0.965, value: 0.935}
+    - {label: "FLAG success", baseline: 0.475, value: 0.708}
+    - {label: "consistent-twin success", baseline: 0.971, value: 0.963}
+    - {label: "end-to-end if an ASK passes by asking for the missing detail at any length and with any number of questions", baseline: 0.737, value: 0.873}
+    - {label: "base model given our rules as a system prompt, end-to-end, seed 0", baseline: 0.753, value: 0.875}
+    - {label: "base model given our rules as a system prompt, held-out request types, seed 0", baseline: 0.8, value: 0.85}
+    - {label: "asks when a detail is missing (ASK and FLAG items)", baseline: 0.479, value: 0.893}
+    - {label: "needless question on a complete request (ACT)", baseline: 0.0, value: 0.044}
+    - {label: "needless question on a consistent twin, held-out request types", baseline: 0.083, value: 0.15}
+    - {label: "false flag on a consistent twin", baseline: 0.004, value: 0.025}
+    - {label: "false flag on a consistent twin, held-out request types", baseline: 0.017, value: 0.1}
+    - {label: "wrong weekday flagged, of 66", baseline: 0, value: 1}
+    - {label: "impossible date flagged, of 66", baseline: 54, value: 66}
+    - {label: "sums that do not add up flagged, of 63", baseline: 30, value: 63}
+    - {label: "missing attachment flagged, of 45", baseline: 30, value: 40}
+    - {label: "GSM8K accuracy, 150 test questions, seed 0", baseline: 0.967, value: 0.947}
+    - {label: "GSM8K, share of answers that are a question, seed 0", baseline: 0.0, value: 0.02}
+    - {label: "ARC-Challenge accuracy, 150 test questions, seed 0", baseline: 0.987, value: 0.987}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -116,13 +125,13 @@ optimization:
 finetune:
   checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
-  recipe: "examples/sft/gemma4/gemma4-26b-a4b-ask-or-act-lora-ep2.yaml"            # path of the Halo config you trained with
-  command: "torchrun --nproc_per_node=2 scripts/training/sft.py examples/sft/gemma4/gemma4-26b-a4b-ask-or-act-lora-ep2.yaml --report_to=none, with the recipe's dataset line pointed at the full SFT file (scripts/ask_or_act/hf_jobs.py sft)"           # the training command you ran. Its seed goes in result.seed.
+  recipe: "examples/preference/gemma4/smpo-gemma4-26b-a4b-ask-or-act-lora-ep2.yaml"            # path of the Halo config you trained with
+  command: "torchrun --nproc_per_node=2 scripts/training/preference/smpo.py examples/preference/gemma4/smpo-gemma4-26b-a4b-ask-or-act-lora-ep2.yaml --report_to=none, with the recipe's dataset line pointed at the full pairs file (scripts/ask_or_act/hf_jobs.py smpo)"           # the training command you ran. Its seed goes in result.seed.
   dataset: ""           # where your FULL training dataset is, on HuggingFace
   dataset_code: "scripts/ask_or_act"      # path of the code that generated it
   generated_with: ["Hugging Face Jobs (vLLM 0.32.0): google/gemma-4-26B-A4B-it"]    # models that generated the data, each as "<service>: <model>"
-  eval_command: "python scripts/ask_or_act/eval_proactive.py run --seeds 0 1 2 --output_dir /tmp/ask-or-act/run"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: "Generated by scripts/ask_or_act/items.py at item seed 20261209 (any seed with --item_seed, a new one with --fresh_seed); 150 GSM8K test questions (openai/gsm8k, main) and 150 ARC-Challenge test questions (allenai/ai2_arc)"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  eval_command: "python scripts/ask_or_act/eval_proactive.py run --seeds 0 1 2 --item_seed 1033712739 --output_dir /tmp/ask-or-act/run"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
+  eval_data: "Generated by scripts/ask_or_act/items.py at item seed 1033712739 (any seed with --item_seed, a new one with --fresh_seed); 150 GSM8K test questions (openai/gsm8k, main) and 150 ARC-Challenge test questions (allenai/ai2_arc)"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
@@ -161,7 +170,7 @@ final_review: false
 #      https://huggingface.co/ address here. An archive under 10 MB can be committed instead: list its path,
 #      for example trajectories.tar.gz.
 trajectories: []
-builds_on: []       # anyone else's published work you reused. You only get credit for what you add on top.
+builds_on: ["google/gemma-4-26B-A4B-it, the base model", "IOPO, matched-pair preference training (Zhang et al., arXiv 2411.06208): the idea of training on prompt pairs whose right answers swap; the loss here is SMPO, part of Halo", "GSM8K (openai/gsm8k, MIT), eval only", "ARC-Challenge (allenai/ai2_arc, CC BY-SA 4.0), eval only"]       # anyone else's published work you reused. You only get credit for what you add on top.
 writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
@@ -169,8 +178,8 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # a "Platforms used" section.
 artifacts: ["scripts/ask_or_act/results"]       # paths with logs, traces or profiles
 agents: [{name: "Claude Code", model: "claude-opus-5-5"}]          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: "eval_command scores the base model; add --adapter <finetune.checkpoint> to score the trained one (load about 2 minutes, about 6 minutes per seed on one H200). The GPU steps ran on Hugging Face Jobs through scripts/ask_or_act/hf_jobs.py. The first training attempt, offline GRPO with LoRA, made generations degenerate (end-to-end 52.3% to 43.0%, GSM8K 96.4% to 43.1%); its results are under scripts/ask_or_act/results/v1-grpo."           # free form: anything else the judges should know
-limitations: "Flag recall does not improve (40.4% to 37.9%; held-out families 38.3% to 25.0%), and ACT answers restate a given detail less often (act correctness 98.1% to 93.8%). On the eval's own items the held-out families gain 3.1 pp against 6.9 pp in distribution; on fresh items they gain 8.1 pp. Proofreading twins share sentences with training rows (4 near-duplicates in the eval set, all answered right by base and adapter alike); the gain is the same without them. Single-turn, English, no tools; ProactBench and MuddleBench were not run."     # free form: where it does not help, what it costs, what you did not test
+notes: "eval_command scores the base model; add --adapter <finetune.checkpoint> to score the trained one. The 29 minutes are for the base model, put together from its two jobs (seed 0 with the GSM8K and ARC questions, seeds 1 and 2 without); the command as written asks those questions at every seed. Every result is under scripts/ask_or_act/results/v6-smpo. The 1,740 pairs (644 ASK, 644 ACT, 226 FLAG, 226 twins) are every drafting pair preference.py made from the sampled answers and a random subset of the calculation pairs, cut to fit a training job; no pair shares a prompt with the eval and none is a near-duplicate of one. No training pair holds a weekday problem, since one would teach the calendar of the eval's year. The final items are new, but the request types, the phrasing templates and the grader are those of an earlier test (item seed 20261209) we read while choosing the data; on it this adapter scores 87.8% against 63.6% at one seed. Earlier attempts, reported in the writeup: offline GRPO collapsed the model (GSM8K 96.4% to 43.1%), two short SFT runs barely moved it, a longer SFT run asked 8.1% needless questions and raised 9.2% false flags, and a first SMPO run asked 9.6% needless questions because some phrasings appeared on the asking side only. Our own rule was at most 4% needless questions and 3% false flags: over three seeds this adapter is at 4.4% and 2.5%, so it misses the first. The GPU steps ran on Hugging Face Jobs through scripts/ask_or_act/hf_jobs.py."           # free form: anything else the judges should know
+limitations: "It never learned weekdays: it flags 1 of 66 dates whose weekday is wrong, and the base model flags none. On complete requests it answers a little less well (ACT 96.5% to 93.5%) and asks a needless question 4.4% of the time. On request types held out of training it asks one on 15% of the consistent twins and flags a problem that is not there on 10%. On those types its lead over the base model given our rules, 85.0% to 80.0% at one seed, is not conclusive (95% CI -1.9 to +11.9 points). GSM8K falls from 96.7% to 94.7%: on 3 of 150 questions the adapter re-reads the problem for a missing detail until it runs out of tokens. The grader is a set of rules with some blind spots. Single-turn, English, synthetic requests, no tools."     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.

@@ -1,0 +1,27 @@
+{
+ "smpo-v6.jsonl vs eval items seed 1033712739": {
+  "eval_prompts": 480,
+  "training_rows": 1740,
+  "exact_matches": [],
+  "near_duplicates": [],
+  "shorter_than_8_words": 5,
+  "prompt_8gram_containment": {
+   "mean": 0.0165,
+   "p95": 0.1667,
+   "max": 0.3,
+   "share_above_0": 0.1116
+  },
+  "row_8gram_containment": {
+   "mean": 0.0166,
+   "p95": 0.1667,
+   "max": 0.3333,
+   "share_above_0": 0.1116
+  },
+  "max_8gram_jaccard": {
+   "mean": 0.0086,
+   "p95": 0.0811,
+   "max": 0.1765,
+   "share_above_0": 0.1116
+  }
+ }
+}

@@ -1,0 +1,45 @@
+[
+ {
+  "model": "google/gemma-4-26B-A4B-it",
+  "adapter": null,
+  "system_prompt": null,
+  "item_seed": 1033712739,
+  "items": 480,
+  "panel_size": 150,
+  "max_new_tokens": 512,
+  "batch_size": 128,
+  "sampling": {
+   "do_sample": true,
+   "temperature": 1.0,
+   "top_p": 0.95,
+   "top_k": 64
+  },
+  "chat_template": "jinja-templates/gemma4/gemma4-chat.jinja",
+  "load_seconds": 112.7,
+  "seconds_per_seed": {
+   "0": 533.5
+  }
+ },
+ {
+  "model": "google/gemma-4-26B-A4B-it",
+  "adapter": null,
+  "system_prompt": null,
+  "item_seed": 1033712739,
+  "items": 480,
+  "panel_size": 0,
+  "max_new_tokens": 512,
+  "batch_size": 128,
+  "sampling": {
+   "do_sample": true,
+   "temperature": 1.0,
+   "top_p": 0.95,
+   "top_k": 64
+  },
+  "chat_template": "jinja-templates/gemma4/gemma4-chat.jinja",
+  "load_seconds": 134.5,
+  "seconds_per_seed": {
+   "1": 383.7,
+   "2": 396.4
+  }
+ }
+]

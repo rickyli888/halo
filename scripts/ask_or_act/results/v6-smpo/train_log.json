@@ -1,0 +1,452 @@
+[
+ {
+  "step": 1,
+  "loss": 22.390917,
+  "grad_norm": 154.803787,
+  "learning_rate": 0.0,
+  "rewards/accuracies": 0.125,
+  "rewards/margins": -3.024079,
+  "logps/chosen": -3.715659,
+  "logps/rejected": -0.69158
+ },
+ {
+  "step": 10,
+  "loss": 9.332209,
+  "grad_norm": 50.650108,
+  "learning_rate": 4.5e-05,
+  "rewards/accuracies": 0.375,
+  "rewards/margins": -1.355536,
+  "logps/chosen": -2.145133,
+  "logps/rejected": -0.789597
+ },
+ {
+  "step": 20,
+  "loss": 2.601722,
+  "grad_norm": 22.466974,
+  "learning_rate": 5e-05,
+  "rewards/accuracies": 0.25,
+  "rewards/margins": -0.704009,
+  "logps/chosen": -1.105499,
+  "logps/rejected": -0.40149
+ },
+ {
+  "step": 30,
+  "loss": 1.038626,
+  "grad_norm": 15.443332,
+  "learning_rate": 5e-05,
+  "rewards/accuracies": 0.5,
+  "rewards/margins": -0.130372,
+  "logps/chosen": -0.560597,
+  "logps/rejected": -0.430226
+ },
+ {
+  "step": 40,
+  "loss": 0.224265,
+  "grad_norm": 4.350262,
+  "learning_rate": 4.9e-05,
+  "rewards/accuracies": 0.875,
+  "rewards/margins": 0.26831,
+  "logps/chosen": -0.20639,
+  "logps/rejected": -0.4747
+ },
+ {
+  "step": 50,
+  "loss": 0.174235,
+  "grad_norm": 1.277517,
+  "learning_rate": 4.9e-05,
+  "rewards/accuracies": 0.875,
+  "rewards/margins": 0.19945,
+  "logps/chosen": -0.145837,
+  "logps/rejected": -0.345287
+ },
+ {
+  "step": 60,
+  "loss": 0.15577,
+  "grad_norm": 2.020032,
+  "learning_rate": 4.8e-05,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.28914,
+  "logps/chosen": -0.148581,
+  "logps/rejected": -0.43772
+ },
+ {
+  "step": 70,
+  "loss": 0.143976,
+  "grad_norm": 1.252313,
+  "learning_rate": 4.8e-05,
+  "rewards/accuracies": 0.875,
+  "rewards/margins": 0.333466,
+  "logps/chosen": -0.136701,
+  "logps/rejected": -0.470167
+ },
+ {
+  "step": 80,
+  "loss": 0.155591,
+  "grad_norm": 1.113505,
+  "learning_rate": 4.7e-05,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.35587,
+  "logps/chosen": -0.149069,
+  "logps/rejected": -0.50494
+ },
+ {
+  "step": 90,
+  "loss": 0.129252,
+  "grad_norm": 1.453365,
+  "learning_rate": 4.6e-05,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.283038,
+  "logps/chosen": -0.125686,
+  "logps/rejected": -0.408724
+ },
+ {
+  "step": 100,
+  "loss": 0.171564,
+  "grad_norm": 1.159373,
+  "learning_rate": 4.5e-05,
+  "rewards/accuracies": 0.875,
+  "rewards/margins": 0.318697,
+  "logps/chosen": -0.154782,
+  "logps/rejected": -0.473479
+ },
+ {
+  "step": 110,
+  "loss": 0.059036,
+  "grad_norm": 0.631903,
+  "learning_rate": 4.4e-05,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.334741,
+  "logps/chosen": -0.057022,
+  "logps/rejected": -0.391762
+ },
+ {
+  "step": 120,
+  "loss": 0.166366,
+  "grad_norm": 1.101696,
+  "learning_rate": 4.2e-05,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.391097,
+  "logps/chosen": -0.161778,
+  "logps/rejected": -0.552875
+ },
+ {
+  "step": 130,
+  "loss": 0.364086,
+  "grad_norm": 3.087441,
+  "learning_rate": 4.1e-05,
+  "rewards/accuracies": 0.75,
+  "rewards/margins": 0.073075,
+  "logps/chosen": -0.230819,
+  "logps/rejected": -0.303894
+ },
+ {
+  "step": 140,
+  "loss": 0.120489,
+  "grad_norm": 0.797943,
+  "learning_rate": 4e-05,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.358866,
+  "logps/chosen": -0.118376,
+  "logps/rejected": -0.477242
+ },
+ {
+  "step": 150,
+  "loss": 0.093483,
+  "grad_norm": 1.226813,
+  "learning_rate": 3.8e-05,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.337478,
+  "logps/chosen": -0.090891,
+  "logps/rejected": -0.428369
+ },
+ {
+  "step": 160,
+  "loss": 0.079381,
+  "grad_norm": 0.947236,
+  "learning_rate": 3.6e-05,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.370947,
+  "logps/chosen": -0.076885,
+  "logps/rejected": -0.447832
+ },
+ {
+  "step": 170,
+  "loss": 0.050283,
+  "grad_norm": 0.582699,
+  "learning_rate": 3.5e-05,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.459896,
+  "logps/chosen": -0.050283,
+  "logps/rejected": -0.510179
+ },
+ {
+  "step": 180,
+  "loss": 0.135386,
+  "grad_norm": 2.020186,
+  "learning_rate": 3.3e-05,
+  "rewards/accuracies": 0.75,
+  "rewards/margins": 0.253461,
+  "logps/chosen": -0.094611,
+  "logps/rejected": -0.348071
+ },
+ {
+  "step": 190,
+  "loss": 0.093815,
+  "grad_norm": 0.612332,
+  "learning_rate": 3.1e-05,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.310322,
+  "logps/chosen": -0.087686,
+  "logps/rejected": -0.398008
+ },
+ {
+  "step": 200,
+  "loss": 0.107077,
+  "grad_norm": 0.975406,
+  "learning_rate": 2.9e-05,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.435058,
+  "logps/chosen": -0.103386,
+  "logps/rejected": -0.538444
+ },
+ {
+  "step": 210,
+  "loss": 0.112689,
+  "grad_norm": 0.927719,
+  "learning_rate": 2.8e-05,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.453794,
+  "logps/chosen": -0.108159,
+  "logps/rejected": -0.561953
+ },
+ {
+  "step": 220,
+  "loss": 0.07692,
+  "grad_norm": 0.904437,
+  "learning_rate": 2.6e-05,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.410525,
+  "logps/chosen": -0.073493,
+  "logps/rejected": -0.484018
+ },
+ {
+  "step": 230,
+  "loss": 0.044026,
+  "grad_norm": 0.576034,
+  "learning_rate": 2.4e-05,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.338149,
+  "logps/chosen": -0.04047,
+  "logps/rejected": -0.378619
+ },
+ {
+  "step": 240,
+  "loss": 0.109731,
+  "grad_norm": 1.807329,
+  "learning_rate": 2.2e-05,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.354614,
+  "logps/chosen": -0.100726,
+  "logps/rejected": -0.45534
+ },
+ {
+  "step": 250,
+  "loss": 0.091687,
+  "grad_norm": 0.858243,
+  "learning_rate": 2e-05,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.404965,
+  "logps/chosen": -0.089848,
+  "logps/rejected": -0.494813
+ },
+ {
+  "step": 260,
+  "loss": 0.318681,
+  "grad_norm": 2.636859,
+  "learning_rate": 1.8e-05,
+  "rewards/accuracies": 0.875,
+  "rewards/margins": 0.355569,
+  "logps/chosen": -0.237347,
+  "logps/rejected": -0.592916
+ },
+ {
+  "step": 270,
+  "loss": 0.111311,
+  "grad_norm": 1.501411,
+  "learning_rate": 1.7e-05,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.375778,
+  "logps/chosen": -0.108581,
+  "logps/rejected": -0.484359
+ },
+ {
+  "step": 280,
+  "loss": 0.105347,
+  "grad_norm": 1.821361,
+  "learning_rate": 1.5e-05,
+  "rewards/accuracies": 0.875,
+  "rewards/margins": 0.321738,
+  "logps/chosen": -0.089106,
+  "logps/rejected": -0.410844
+ },
+ {
+  "step": 290,
+  "loss": 0.068726,
+  "grad_norm": 0.814687,
+  "learning_rate": 1.3e-05,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.371588,
+  "logps/chosen": -0.062384,
+  "logps/rejected": -0.433972
+ },
+ {
+  "step": 300,
+  "loss": 0.041943,
+  "grad_norm": 0.519123,
+  "learning_rate": 1.2e-05,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.338422,
+  "logps/chosen": -0.038554,
+  "logps/rejected": -0.376976
+ },
+ {
+  "step": 310,
+  "loss": 0.07319,
+  "grad_norm": 0.56735,
+  "learning_rate": 1e-05,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.375155,
+  "logps/chosen": -0.070344,
+  "logps/rejected": -0.445499
+ },
+ {
+  "step": 320,
+  "loss": 0.049106,
+  "grad_norm": 0.541735,
+  "learning_rate": 9e-06,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.382861,
+  "logps/chosen": -0.044243,
+  "logps/rejected": -0.427103
+ },
+ {
+  "step": 330,
+  "loss": 0.04817,
+  "grad_norm": 1.252281,
+  "learning_rate": 7e-06,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.370872,
+  "logps/chosen": -0.035343,
+  "logps/rejected": -0.406214
+ },
+ {
+  "step": 340,
+  "loss": 0.129739,
+  "grad_norm": 1.15327,
+  "learning_rate": 6e-06,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.286283,
+  "logps/chosen": -0.117806,
+  "logps/rejected": -0.404089
+ },
+ {
+  "step": 350,
+  "loss": 0.070274,
+  "grad_norm": 0.868662,
+  "learning_rate": 5e-06,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.426167,
+  "logps/chosen": -0.069628,
+  "logps/rejected": -0.495795
+ },
+ {
+  "step": 360,
+  "loss": 0.084403,
+  "grad_norm": 0.696582,
+  "learning_rate": 4e-06,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.368275,
+  "logps/chosen": -0.081525,
+  "logps/rejected": -0.4498
+ },
+ {
+  "step": 370,
+  "loss": 0.069138,
+  "grad_norm": 1.51792,
+  "learning_rate": 3e-06,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.38479,
+  "logps/chosen": -0.053642,
+  "logps/rejected": -0.438432
+ },
+ {
+  "step": 380,
+  "loss": 0.148697,
+  "grad_norm": 2.453984,
+  "learning_rate": 2e-06,
+  "rewards/accuracies": 0.875,
+  "rewards/margins": 0.413756,
+  "logps/chosen": -0.118751,
+  "logps/rejected": -0.532507
+ },
+ {
+  "step": 390,
+  "loss": 0.066936,
+  "grad_norm": 0.963176,
+  "learning_rate": 1e-06,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.362271,
+  "logps/chosen": -0.058958,
+  "logps/rejected": -0.421229
+ },
+ {
+  "step": 400,
+  "loss": 0.089271,
+  "grad_norm": 0.649644,
+  "learning_rate": 1e-06,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.390411,
+  "logps/chosen": -0.086523,
+  "logps/rejected": -0.476934
+ },
+ {
+  "step": 410,
+  "loss": 0.099313,
+  "grad_norm": 1.748788,
+  "learning_rate": 0.0,
+  "rewards/accuracies": 0.875,
+  "rewards/margins": 0.410568,
+  "logps/chosen": -0.076773,
+  "logps/rejected": -0.487341
+ },
+ {
+  "step": 420,
+  "loss": 0.093466,
+  "grad_norm": 1.661376,
+  "learning_rate": 0.0,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.419264,
+  "logps/chosen": -0.073269,
+  "logps/rejected": -0.492533
+ },
+ {
+  "step": 430,
+  "loss": 0.063686,
+  "grad_norm": 0.755098,
+  "learning_rate": 0.0,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.421595,
+  "logps/chosen": -0.055773,
+  "logps/rejected": -0.477368
+ },
+ {
+  "step": 436,
+  "loss": 0.105397,
+  "grad_norm": 1.12073,
+  "learning_rate": 0.0,
+  "rewards/accuracies": 1.0,
+  "rewards/margins": 0.349282,
+  "logps/chosen": -0.098132,
+  "logps/rejected": -0.447414
+ }
+]
