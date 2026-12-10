@@ -304,7 +304,7 @@ def inkling2_relative_flex_attention(
             sinks.squeeze(-1),
             bounds,
             scaling,
-            banded=sliding_window is not None,
+            banded=sliding_window is not None and sliding_window < length,
             replay=_attention_replay(module, query),
         )
         return out, None
