@@ -1,6 +1,7 @@
 """PEFT's LoRA ``Linear`` forward as one autograd node: the base GEMM, the adapter's two GEMMs and the scaled add, as
-the ATen calls upstream's three module calls fold to, so the output and every gradient are bit-identical while the
-forward issues a third of the ops and the backward runs one node in place of about fifteen."""
+the ATen calls upstream's three module calls fold to, so the output is bit-identical while the forward issues a third
+of the ops. The backward is one node of five GEMMs in place of about fifteen nodes: the adapter gradients are
+bit-identical too, and the input's is within rounding."""
 
 from __future__ import annotations
 
@@ -20,12 +21,22 @@ UPSTREAM_LORA_LINEAR_FORWARD = LoraLinear.forward
 _PLAIN_TENSOR_TYPES = (torch.Tensor, nn.Parameter)
 
 
+def _is_power_of_two(scaling: float) -> bool:
+    return math.frexp(scaling)[0] == 0.5
+
+
 def _scaled_add(out: torch.Tensor, delta: torch.Tensor, scaling: float) -> torch.Tensor:
     """``out + delta * scaling`` rounded as upstream rounds it: a power-of-two scaling is exact in the product, so the
     add takes it as ``alpha`` in one launch; any other rounds the product first."""
-    if math.frexp(scaling)[0] == 0.5:
+    if _is_power_of_two(scaling):
         return out.add_(delta, alpha=scaling)
     return out.add_(delta.mul_(scaling))
+
+
+def _scaled_mm(left: torch.Tensor, right: torch.Tensor, scaling: float) -> torch.Tensor:
+    """``scaling * (left @ right)`` in one GEMM, which rounds ``scaling`` to the operands' dtype."""
+    out = left.new_empty(left.shape[0], right.shape[1])
+    return out.addmm_(left, right, beta=0, alpha=scaling)
 
 
 def _lora_forward(
@@ -37,32 +48,33 @@ def _lora_forward(
 
 
 class _LoraLinear(torch.autograd.Function):
-    """Takes the input twice, the adapter's read first: its two gradients then reach the input's buffer one after the
-    other, the adapter's first, as upstream's two branches hand them in, so the input's summed gradient rounds alike.
-    Each gradient is the ``mm`` autograd forms for upstream's graph, a weight's ``grad.T @ input`` (its ``.t()``
-    operand is column-major). The base weight is frozen."""
+    """The adapter gradients are upstream's bit for bit: a power-of-two scaling is exact as the ``alpha`` of their GEMMs,
+    and any other multiplies the output's gradient first. The base's term of the input's gradient accumulates onto the
+    adapter's inside its GEMM, rounding once where upstream rounds the term and then the sum. The base weight is
+    frozen."""
 
     @staticmethod
-    def forward(ctx, adapter_input, base_input, weight, lora_a, lora_b, scaling):
-        flat = adapter_input.view(-1, adapter_input.shape[-1])
+    def forward(ctx, x, weight, lora_a, lora_b, scaling):
+        flat = x.view(-1, x.shape[-1])
         out, hidden = _lora_forward(flat, weight, lora_a, lora_b, scaling)
         ctx.save_for_backward(flat, hidden, weight, lora_a, lora_b)
-        ctx.scaling, ctx.input_shape = scaling, adapter_input.shape
-        return out.view(*adapter_input.shape[:-1], out.shape[-1])
+        ctx.scaling, ctx.input_shape = scaling, x.shape
+        return out.view(*x.shape[:-1], out.shape[-1])
 
     @staticmethod
     @once_differentiable
     def backward(ctx, grad_out):
         flat, hidden, weight, lora_a, lora_b = ctx.saved_tensors
-        needs_adapter_input, needs_base_input, _, needs_a, needs_b, _ = ctx.needs_input_grad
+        needs_input, _, needs_a, needs_b, _ = ctx.needs_input_grad
         grad_out = grad_out.reshape(-1, grad_out.shape[-1])
-        scaled = grad_out * ctx.scaling
-        grad_b = scaled.t().mm(hidden) if needs_b else None
-        grad_hidden = scaled.mm(lora_b)
+        scaled, alpha = (grad_out, ctx.scaling) if _is_power_of_two(ctx.scaling) else (grad_out * ctx.scaling, 1.0)
+        grad_b = _scaled_mm(scaled.t(), hidden, alpha) if needs_b else None
+        grad_hidden = _scaled_mm(scaled, lora_b, alpha)
         grad_a = grad_hidden.t().mm(flat) if needs_a else None
-        grad_adapter_input = grad_hidden.mm(lora_a).view(ctx.input_shape) if needs_adapter_input else None
-        grad_base_input = grad_out.mm(weight).view(ctx.input_shape) if needs_base_input else None
-        return grad_adapter_input, grad_base_input, None, grad_a, grad_b, None
+        grad_input = None
+        if needs_input:
+            grad_input = grad_hidden.mm(lora_a).addmm_(grad_out, weight).view(ctx.input_shape)
+        return grad_input, None, grad_a, grad_b, None
 
 
 def _fused_operands(layer: LoraLinear, x: torch.Tensor) -> tuple[torch.Tensor, ...] | None:
@@ -100,7 +112,7 @@ def _lora_linear_forward(self: LoraLinear, x: torch.Tensor, *args, **kwargs) -> 
     weight, lora_a, lora_b = operands
     scaling = self.scaling[self.active_adapters[0]]
     if torch.is_grad_enabled() and (x.requires_grad or lora_a.requires_grad or lora_b.requires_grad):
-        return _LoraLinear.apply(x, x, weight, lora_a, lora_b, scaling)
+        return _LoraLinear.apply(x, weight, lora_a, lora_b, scaling)
     out = _lora_forward(x.view(-1, x.shape[-1]), weight, lora_a, lora_b, scaling)[0]
     return out.view(*x.shape[:-1], out.shape[-1])
 

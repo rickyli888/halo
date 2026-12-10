@@ -319,9 +319,12 @@ an active adapter that trains holds, less the weights its variant keeps frozen, 
 PEFT runs each LoRA `Linear` as three module calls (base, `lora_A`, `lora_B`), a scale and an add: about fifteen
 autograd nodes and twenty dispatcher ops per call, host time that dominates short sequences once activation
 checkpointing recomputes every layer. At load `patch_peft_lora_linear_forward` (`halo/models/lora_linear.py`) replaces
-the forward with one autograd node issuing the same `mm` calls in the same order: the output, the input's gradient
-and both adapter gradients are bit-identical to PEFT's (`tests/cpu/models/test_lora_linear.py`). The input enters the
-node twice, so its two gradients reach its buffer one after the other, as PEFT's two branches hand them in.
+the forward with one autograd node issuing the same `mm` calls in the same order, so the output is bit-identical to
+PEFT's. Its backward is five GEMMs: a power-of-two scaling (`lora_alpha / r`) folds into the GEMMs' `alpha`, where any
+other takes a multiply of its own, and the base's term of the input's gradient accumulates onto the adapter's inside its
+GEMM. Both adapter gradients are bit-identical to PEFT's for the same gradient of the output; the input's is within
+rounding, as that sum rounds once rather than twice, so the layers before it train within rounding of PEFT's
+(`tests/cpu/models/test_lora_linear.py`).
 
 A call outside plain LoRA takes PEFT's forward: several active adapters, dropout, a variant (DoRA), a LoRA bias, a
 merged or disabled adapter, a trained, biased, hooked or non-`nn.Linear` base, a DTensor, mixed dtypes, a non-contiguous
