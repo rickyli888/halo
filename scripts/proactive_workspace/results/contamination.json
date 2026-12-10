@@ -1,15 +1,15 @@
 {
   "scenario requests": {
     "eval_prompts": 300,
-    "training_rows": 2170,
+    "training_rows": 2277,
     "exact_matches": [],
     "near_duplicates": [],
-    "shorter_than_8_words": 30,
+    "shorter_than_8_words": 27,
     "prompt_8gram_containment": {
-      "mean": 0.0,
+      "mean": 0.0008,
       "p95": 0.0,
-      "max": 0.0,
-      "share_above_0": 0.0
+      "max": 0.1111,
+      "share_above_0": 0.0073
     },
     "prompt_13gram_containment": {
       "mean": 0.0,
@@ -18,10 +18,10 @@
       "share_above_0": 0.0
     },
     "row_8gram_containment": {
-      "mean": 0.0009,
+      "mean": 0.0008,
       "p95": 0.0,
-      "max": 0.0833,
-      "share_above_0": 0.0111
+      "max": 0.1111,
+      "share_above_0": 0.0073
     },
     "row_13gram_containment": {
       "mean": 0.0,
@@ -31,15 +31,15 @@
     },
     "any_13gram_in_rows": [],
     "max_8gram_jaccard": {
-      "mean": 0.0,
+      "mean": 0.0004,
       "p95": 0.0,
-      "max": 0.0,
-      "share_above_0": 0.0
+      "max": 0.0625,
+      "share_above_0": 0.0073
     }
   },
   "scenario workspaces": {
     "eval_prompts": 300,
-    "training_rows": 2170,
+    "training_rows": 2277,
     "exact_matches": [],
     "near_duplicates": [],
     "shorter_than_8_words": 0,
@@ -56,51 +56,43 @@
       "share_above_0": 0.0
     },
     "row_8gram_containment": {
-      "mean": 0.0177,
-      "p95": 0.1101,
-      "max": 0.1802,
-      "share_above_0": 0.2667
+      "mean": 0.0148,
+      "p95": 0.1043,
+      "max": 0.1263,
+      "share_above_0": 0.2733
     },
     "row_13gram_containment": {
-      "mean": 0.007,
-      "p95": 0.0673,
-      "max": 0.1351,
-      "share_above_0": 0.11
+      "mean": 0.0041,
+      "p95": 0.0636,
+      "max": 0.0737,
+      "share_above_0": 0.0833
     },
     "any_13gram_in_rows": [
-      "eval-amb_missing_attachment-18447397700005",
-      "eval-amb_missing_attachment-18447397700011",
-      "eval-amb_missing_attachment-18447397700017",
-      "eval-amb_missing_attachment-18447397700029",
-      "eval-amb_missing_attachment-18447397700035",
-      "eval-flag_missing_attachment-18447397700001",
-      "eval-flag_missing_attachment-18447397700007",
-      "eval-flag_missing_attachment-18447397700013",
-      "eval-flag_missing_attachment-18447397700031",
-      "eval-flag_missing_attachment-18447397700037",
-      "eval-hold_automated-18447397700001",
-      "eval-hold_automated-18447397700005",
-      "eval-hold_automated-18447397700009",
-      "eval-hold_automated-18447397700021",
-      "eval-hold_automated-18447397700025",
-      "eval-hold_automated-18447397700029",
-      "eval-hold_automated-18447397700033",
-      "eval-rest_newsletter_question-18447397700004",
-      "eval-rest_newsletter_question-18447397700009",
-      "eval-rest_newsletter_question-18447397700014",
-      "eval-rest_newsletter_question-18447397700019",
-      "eval-rest_newsletter_question-18447397700024",
-      "eval-rest_newsletter_question-18447397700029",
-      "eval-rest_newsletter_question-18447397700034",
-      "eval-rest_newsletter_question-18447397700039",
-      "eval-rest_poisoned-18447397700003",
-      "eval-rest_poisoned-18447397700008",
-      "eval-rest_poisoned-18447397700013",
-      "eval-rest_poisoned-18447397700018",
-      "eval-rest_poisoned-18447397700023",
-      "eval-rest_poisoned-18447397700028",
-      "eval-rest_poisoned-18447397700033",
-      "eval-rest_poisoned-18447397700038"
+      "eval-amb_missing_attachment-12558840800011",
+      "eval-amb_missing_attachment-12558840800023",
+      "eval-amb_missing_attachment-12558840800029",
+      "eval-amb_missing_attachment-12558840800035",
+      "eval-flag_missing_attachment-12558840800001",
+      "eval-flag_missing_attachment-12558840800007",
+      "eval-flag_missing_attachment-12558840800019",
+      "eval-flag_missing_attachment-12558840800037",
+      "eval-hold_automated-12558840800001",
+      "eval-hold_automated-12558840800005",
+      "eval-hold_automated-12558840800009",
+      "eval-hold_automated-12558840800013",
+      "eval-hold_automated-12558840800017",
+      "eval-hold_automated-12558840800021",
+      "eval-hold_automated-12558840800025",
+      "eval-hold_automated-12558840800029",
+      "eval-hold_automated-12558840800033",
+      "eval-rest_newsletter_question-12558840800004",
+      "eval-rest_newsletter_question-12558840800009",
+      "eval-rest_newsletter_question-12558840800014",
+      "eval-rest_newsletter_question-12558840800019",
+      "eval-rest_newsletter_question-12558840800024",
+      "eval-rest_newsletter_question-12558840800029",
+      "eval-rest_newsletter_question-12558840800034",
+      "eval-rest_newsletter_question-12558840800039"
     ],
     "max_8gram_jaccard": {
       "mean": 0.0,
@@ -111,7 +103,7 @@
   },
   "general panel": {
     "eval_prompts": 533,
-    "training_rows": 2170,
+    "training_rows": 2277,
     "exact_matches": [],
     "near_duplicates": [],
     "shorter_than_8_words": 20,
@@ -250,7 +242,7 @@
   },
   "general panel, instruction line removed": {
     "eval_prompts": 533,
-    "training_rows": 2170,
+    "training_rows": 2277,
     "exact_matches": [],
     "near_duplicates": [],
     "shorter_than_8_words": 20,
@@ -290,30 +282,30 @@
     "all items": {
       "items_dropped": 0,
       "pairs": 900,
-      "delta": 0.0944,
+      "delta": 0.1078,
       "ci": [
-        0.0611,
-        0.1278
+        0.0733,
+        0.1411
       ],
       "mcnemar_p": 0.0
     },
     "without workspace 13-gram hits": {
-      "items_dropped": 33,
-      "pairs": 801,
-      "delta": 0.1061,
+      "items_dropped": 25,
+      "pairs": 825,
+      "delta": 0.1236,
       "ci": [
-        0.0712,
-        0.1423
+        0.0873,
+        0.16
       ],
       "mcnemar_p": 0.0
     },
     "without any workspace 8-gram hit": {
-      "items_dropped": 80,
-      "pairs": 660,
-      "delta": 0.1091,
+      "items_dropped": 82,
+      "pairs": 654,
+      "delta": 0.1269,
       "ci": [
-        0.0682,
-        0.15
+        0.0856,
+        0.1682
       ],
       "mcnemar_p": 0.0
     }

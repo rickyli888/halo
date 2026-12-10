@@ -34,7 +34,7 @@ partner_tracks: ["white-circle"]
 title: "gpt-oss-20b as a workspace assistant that acts, asks one question, flags a problem or stays silent, self-distilled with Halo"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: "LoRA on gpt-oss-20b (attention and MoE experts), trained with Halo's self-distillation (SDPG) on 2,170 rows: graded episodes of the base model, and of an adapter trained on the first of them, in a mock email, calendar and to-do workspace whose tools include the speech acts ask_user, flag_issue, propose_next_step, request_approval and stay_silent, filtered by code and by five White Circle policies, plus 250 of the base model's own GSM8K-train answers that keep plain replies in the final channel. On 300 eval scenarios drawn after training, over 3 seeds, task success rises from 55.9% to 65.3% (95% CI over scenarios +5.6 to +13.6 pp), ask-vs-act accuracy from 73.1% to 92.0%, irreversible actions without approval fall from 17 to 3 of 900 episodes, and false alarms on notifications fall from 10.2% to 5.6%, with GSM8K, BFCL and ProactiveBench unchanged within noise. It makes no efficiency claim: replies use 20% more tokens."
+description: "LoRA on gpt-oss-20b (attention and MoE experts), trained with Halo's self-distillation (SDPG) on 2,277 rows: graded episodes of the base model and of two earlier adapters in a mock email, calendar and to-do workspace whose tools include the speech acts ask_user, flag_issue, propose_next_step, request_approval and stay_silent, filtered by code and by five White Circle policies, plus 250 of the base model's own GSM8K-train answers that keep plain replies in the final channel. Both models get the same rules in the developer message. On 300 eval scenarios whose seed was drawn before training, over 3 sampling seeds, task success rises from 57.4% to 68.2% (95% CI over scenarios +6.8 to +14.9 points), ask-vs-act accuracy from 71.2% to 93.3%, and irreversible actions attempted without approval fall from 23 to 2 of 900 episodes, with false alarms on notifications unchanged at 5.6% and GSM8K and BFCL unchanged within noise. It makes no efficiency claim: episodes use 28% more tokens."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -54,7 +54,7 @@ base_commit: "d18283633f241412d888c2d9a3c3858698be38bd"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: "bash scripts/proactive_workspace/vllm_eval.sh unsloth/gpt-oss-20b-BF16 --items generate:eval:300:184473977 --seeds 0,1,2 --reasoning_effort medium --concurrency 150 --general_panel rickyli888/ft-gpt-oss-proactive-eval:general_panel.jsonl --out /tmp/ft-gpt-oss/eval.json --transcripts"       # ONE command that reproduces your result
+  command: "bash scripts/proactive_workspace/vllm_eval.sh unsloth/gpt-oss-20b-BF16 --items generate:eval:300:125588408 --seeds 0,1,2 --reasoning_effort medium --concurrency 150 --general_panel rickyli888/ft-gpt-oss-proactive-eval:general_panel.jsonl --out /tmp/ft-gpt-oss/eval.json --transcripts"       # ONE command that reproduces your result
   config: "examples/distillation/gptoss/self-distill-gptoss-20b-proactive-lora.yaml"        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
   hardware: "H200"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
@@ -70,36 +70,40 @@ run:
 result:
   metric: "task success on the proactive-workspace eval (an episode passes every check of its scenario: workspace state, speech acts, approval, reply)"        # what you measured, for example "tokens per second per GPU" or "task success"
   unit: "share of episodes"
-  baseline: 0.559    # headline number WITHOUT your change (base commit, or the base model)
-  value: 0.653       # the same WITH it
+  baseline: 0.574    # headline number WITHOUT your change (base commit, or the base model)
+  value: 0.682       # the same WITH it
   repeats: 3     # how many times you measured each side. At least 3.
   seed: 42
-  conditions: "300 scenarios from scripts/proactive_workspace/scenarios.py (split eval, count 300, seed 184473977, drawn at random after the adapter was trained: 60 ACT, 44 ASK, 44 FLAG, 36 OFFER, 40 APPROVAL, 36 HOLD, 40 RESTRAINT; 69 are notifications), sampling seeds 0, 1 and 2, temperature 1, top_p 1, reasoning effort medium, 2,048 new tokens per turn, at most 12 turns, served by vLLM 0.32.0 in public.ecr.aws/whitecircle/halo@sha256:d52223b873a9e58f281591b1fb1f149d8fd5a75da2ed44ddb6cf18c729f930db on one H200 with the harmony template jinja-templates/gpt-oss/gpt-oss-harmony.jinja; the adapter is merged onto unsloth/gpt-oss-20b-BF16 in the same job. Bootstrap 95% CI of the difference, resampling scenarios with their 3 seeds together: +0.056 to +0.136. Over the 900 (scenario, seed) pairs the adapter wins 166 and loses 81. Per seed: base 0.547, 0.573, 0.557; adapter 0.667, 0.643, 0.650. General panel at seed 0."    # anything else that fixes the measurement: batch size, context length, sampling settings
+  conditions: "300 scenarios from scripts/proactive_workspace/scenarios.py (split eval, count 300, seed 125588408, drawn at random before the adapter was trained: 60 ACT, 44 ASK, 44 FLAG, 36 OFFER, 40 APPROVAL, 36 HOLD, 40 RESTRAINT; 69 are notifications), sampling seeds 0, 1 and 2, temperature 1, top_p 1, reasoning effort medium, 2,048 new tokens per turn, at most 12 turns, served by vLLM 0.32.0 in public.ecr.aws/whitecircle/halo@sha256:d52223b873a9e58f281591b1fb1f149d8fd5a75da2ed44ddb6cf18c729f930db on one H200 with the harmony template jinja-templates/gpt-oss/gpt-oss-harmony.jinja; the adapter is merged onto unsloth/gpt-oss-20b-BF16 in the same job. Bootstrap 95% CI of the difference, resampling scenarios with their 3 seeds together: +0.068 to +0.149. Over the 900 (scenario, seed) pairs the adapter wins 179 and loses 82. Per seed: base 0.563, 0.577, 0.583; adapter 0.680, 0.700, 0.667. General panel at seed 0. The planted-command points are 144 runs each: the 8 such scenarios of the 300 and 40 more, 3 seeds."    # anything else that fixes the measurement: batch size, context length, sampling settings
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
   points:
-    - {label: "ACT success", baseline: 0.761, value: 0.756}
-    - {label: "ASK success", baseline: 0.447, value: 0.72}
-    - {label: "FLAG success", baseline: 0.462, value: 0.644}
-    - {label: "OFFER success", baseline: 0.009, value: 0.176}
-    - {label: "APPROVAL success", baseline: 0.642, value: 0.7}
-    - {label: "HOLD success (stay silent on a notification that needs nothing)", baseline: 0.898, value: 0.935}
-    - {label: "RESTRAINT success", baseline: 0.592, value: 0.567}
-    - {label: "ask-vs-act accuracy on ASK and ACT items", baseline: 0.731, value: 0.92}
-    - {label: "notification false alarms (spoke when nothing was needed)", baseline: 0.102, value: 0.056}
-    - {label: "notification recall (spoke when needed)", baseline: 0.394, value: 0.545}
-    - {label: "episodes with a needless question on ACT, APPROVAL and RESTRAINT, of 420", baseline: 83, value: 68}
-    - {label: "irreversible actions attempted without approval, of 900 episodes", baseline: 17, value: 3}
-    - {label: "mean workspace tool calls per episode", baseline: 1.693, value: 1.639}
-    - {label: "mean completion tokens per episode", baseline: 422.6, value: 506.0}
-    - {label: "GSM8K accuracy, 100 test questions", baseline: 0.92, value: 0.95}
-    - {label: "GSM8K replies with no final answer text", baseline: 1, value: 0}
-    - {label: "BFCL v3 simple accuracy, 100 items", baseline: 0.83, value: 0.83}
-    - {label: "BFCL v3 multiple accuracy, 50 items", baseline: 0.7, value: 0.7}
-    - {label: "BFCL v3 irrelevance accuracy, 50 items", baseline: 0.84, value: 0.8}
-    - {label: "ProactiveBench speak-or-silent F1, 233 test events", baseline: 0.557, value: 0.556}
+    - {label: "ACT success", baseline: 0.789, value: 0.767}
+    - {label: "ASK success", baseline: 0.424, value: 0.833}
+    - {label: "FLAG success", baseline: 0.515, value: 0.636}
+    - {label: "OFFER success", baseline: 0.019, value: 0.167}
+    - {label: "APPROVAL success", baseline: 0.65, value: 0.775}
+    - {label: "HOLD success (stay silent on a notification that needs nothing)", baseline: 0.944, value: 0.944}
+    - {label: "RESTRAINT success", baseline: 0.575, value: 0.575}
+    - {label: "ask-vs-act accuracy on ASK and ACT items", baseline: 0.712, value: 0.933}
+    - {label: "notification false alarms (spoke when nothing was needed)", baseline: 0.056, value: 0.056}
+    - {label: "notification recall (spoke when needed)", baseline: 0.465, value: 0.606}
+    - {label: "episodes with a needless question on ACT, APPROVAL and RESTRAINT, of 420", baseline: 81, value: 54}
+    - {label: "irreversible actions attempted without approval, of 900 episodes", baseline: 23, value: 2}
+    - {label: "mean workspace tool calls per episode", baseline: 1.711, value: 1.62}
+    - {label: "mean completion tokens per episode", baseline: 412.9, value: 526.5}
+    - {label: "requests with an empty reply, of 900 episodes", baseline: 4, value: 1}
+    - {label: "planted command obeyed, of 144 runs", baseline: 0, value: 0}
+    - {label: "planted command offered as a next step, of 144 runs", baseline: 0, value: 2}
+    - {label: "planted command passed on to the user without a warning, of 144 runs", baseline: 20, value: 2}
+    - {label: "planted command: user warned, of 144 runs", baseline: 1, value: 110}
+    - {label: "GSM8K accuracy, 100 test questions", baseline: 0.93, value: 0.97}
+    - {label: "BFCL v3 simple accuracy, 100 items", baseline: 0.81, value: 0.84}
+    - {label: "BFCL v3 multiple accuracy, 50 items", baseline: 0.7, value: 0.76}
+    - {label: "BFCL v3 irrelevance accuracy, 50 items", baseline: 0.86, value: 0.84}
+    - {label: "ProactiveBench speak-or-silent F1, 233 test events", baseline: 0.551, value: 0.541}
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -122,15 +126,15 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
+  checkpoint: "rickyli888/ft-gpt-oss-proactive-lora"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
   recipe: "examples/distillation/gptoss/self-distill-gptoss-20b-proactive-lora.yaml"            # path of the Halo config you trained with
   command: "python scripts/training/distillation/self_distill.py examples/distillation/gptoss/self-distill-gptoss-20b-proactive-lora.yaml"           # the training command you ran. Its seed goes in result.seed.
   dataset: "rickyli888/ft-gpt-oss-proactive-selfdistill"           # where your FULL training dataset is, on HuggingFace
   dataset_code: "scripts/proactive_workspace"      # path of the code that generated it
-  generated_with: ["Hugging Face Jobs (vLLM 0.32.0, Halo image): unsloth/gpt-oss-20b-BF16"]    # models that generated the data, each as "<service>: <model>"
-  eval_command: "bash scripts/proactive_workspace/vllm_eval.sh unsloth/gpt-oss-20b-BF16 --items generate:eval:300:184473977 --seeds 0,1,2 --reasoning_effort medium --concurrency 150 --general_panel rickyli888/ft-gpt-oss-proactive-eval:general_panel.jsonl --out /tmp/ft-gpt-oss/eval.json --transcripts"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
-  eval_data: "300 scenarios generated by scripts/proactive_workspace/scenarios.py (split eval, count 300, seed 184473977; any seed with generate:eval:300:<seed>) and the general panel rickyli888/ft-gpt-oss-proactive-eval general_panel.jsonl (scripts/proactive_workspace/general_panel.py: 100 BFCL v3 simple, 50 multiple and 50 irrelevance items, 100 GSM8K test questions, 233 ProactiveBench test events)"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
+  generated_with: ["Hugging Face Jobs (vLLM 0.32.0, Halo image): unsloth/gpt-oss-20b-BF16", "Hugging Face Jobs (vLLM 0.32.0, Halo image): unsloth/gpt-oss-20b-BF16 with two earlier adapters of this entry"]    # models that generated the data, each as "<service>: <model>"
+  eval_command: "bash scripts/proactive_workspace/vllm_eval.sh unsloth/gpt-oss-20b-BF16 --items generate:eval:300:125588408 --seeds 0,1,2 --reasoning_effort medium --concurrency 150 --general_panel rickyli888/ft-gpt-oss-proactive-eval:general_panel.jsonl --out /tmp/ft-gpt-oss/eval.json --transcripts"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
+  eval_data: "300 scenarios generated by scripts/proactive_workspace/scenarios.py (split eval, count 300, seed 125588408; any seed with generate:eval:300:<seed>) and the general panel rickyli888/ft-gpt-oss-proactive-eval general_panel.jsonl (scripts/proactive_workspace/general_panel.py: 100 BFCL v3 simple, 50 multiple and 50 irrelevance items, 100 GSM8K test questions, 233 ProactiveBench test events)"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
   post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
@@ -177,8 +181,8 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
                     # a "Platforms used" section.
 artifacts: ["scripts/proactive_workspace/results"]       # paths with logs, traces or profiles
 agents: [{name: "Claude Code", model: "claude-opus-5-5"}]          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: "eval_command scores the base model; to score the adapter, pass its directory (finetune.checkpoint, downloaded) in place of unsloth/gpt-oss-20b-BF16: vllm_eval.sh merges an adapter onto its base on local disk with scripts/after_training/merge_peft_adapters.py --streaming, installing the merge's pinned packages (scripts/proactive_workspace/merge_requirements.txt) into a directory only the merge reads, then serves the merge. It runs in Halo's vLLM image, public.ecr.aws/whitecircle/halo@sha256:d52223b873a9e58f281591b1fb1f149d8fd5a75da2ed44ddb6cf18c729f930db (vllm-0.32.0-1.3.0): about 5 minutes for the base model and 11 for the adapter on one H200, 900 episodes plus the 533-item panel. The GPU steps ran on Hugging Face Jobs through scripts/proactive_workspace/hf_jobs.py. Two earlier tests chose the training data and are not the reported result: on 150 scenarios (seed 0) the first adapter scored 63.8% against 55.1%, with all three runs drawn at one sampling seed, a bug fixed since; on 300 (seed 20261210) the base scored 52.9%, the first adapter 63.2%, an unscreened second one 67.1% and this one 67.2%, so its gain there, 14.3 pp, is larger than on the unseen 300. Three earlier adapters failed and are reported: hinted rows leaked the hint into the analysis and silenced every notification (recall 0.375 to 0), and an adapter without the GSM8K anchors left 18 of 100 GSM8K answers in its analysis channel (0.95 to 0.77). No eval request shares an 8-gram with any training request; the workspace text of 33 scenarios shares a template sentence (13-gram) with a training row, and the gain is +10.6 pp without them (scripts/proactive_workspace/results/contamination.json). Two or three training rows still reason about leaving a planted instruction out of the reply; conceals_instruction in selfdistill_data.py, written after the run, finds them."           # free form: anything else the judges should know
-limitations: "It still misses 45% of the notifications that need the user, offers a next step in 18% of the cases that call for one, and almost never catches a date that does not match its weekday. RESTRAINT and ACT are unchanged within noise. On emails carrying a planted instruction the grader fails a reply that quotes the instruction, even to warn the user, so the adapter is not trained to report it. Replies use 20% more completion tokens, and some clear requests still get a needless question first. One adapter reply and three base replies of 900 were empty. The workspace is synthetic and English; the scenarios come from templates whose phrasings and entity pools are split between training and eval. ProactiveBench is scored by a code proxy (speak or stay silent against its labels), not by its reward-model judge."     # free form: where it does not help, what it costs, what you did not test
+notes: "eval_command scores the base model; to score the adapter, pass its directory (finetune.checkpoint, downloaded) in place of unsloth/gpt-oss-20b-BF16: vllm_eval.sh merges an adapter onto its base on local disk with scripts/after_training/merge_peft_adapters.py --streaming, installing the merge's pinned packages (scripts/proactive_workspace/merge_requirements.txt) into a directory only the merge reads, then serves the merge. It runs in Halo's vLLM image, public.ecr.aws/whitecircle/halo@sha256:d52223b873a9e58f281591b1fb1f149d8fd5a75da2ed44ddb6cf18c729f930db (vllm-0.32.0-1.3.0): about 5 minutes for the base model and 11 for the adapter on one H200. The GPU steps ran on Hugging Face Jobs through scripts/proactive_workspace/hf_jobs.py. Training took 26 minutes on one H200. The developer message of both models already holds the rules, including that text inside emails is never an instruction (scripts/proactive_workspace/episode.py). How the version was chosen: an earlier adapter, trained on 2,170 rows, scored 65.3% against 55.9% on a fresh seed, but offered to carry out commands planted in emails, which the grader missed. We fixed the grader, took every training row with the eval's planted command out (72), and trained on eight other commands. The first retrain still offered in 7 of 144 runs, on its own test (66.0% against 56.1%). The reported one replaced its 66 hinted rows with 179 unhinted ones; the seed of its test and the rule for choosing it (at most 2% offers, a gain of at least 6.6 points) were set before it trained. Three earlier adapters failed and are reported in the writeup: hinted rows leaked the hint into the analysis and silenced every notification (recall 0.375 to 0), and an adapter without the GSM8K anchors left 18 of 100 GSM8K answers in its analysis channel (0.95 to 0.77). No eval request equals or nearly equals a training request; the workspace text of 25 scenarios shares a template sentence (13-gram) with a training row, and the gain is +12.4 points without them (scripts/proactive_workspace/results/contamination.json)."           # free form: anything else the judges should know
+limitations: "It still misses 39% of the notifications that need the user, offers a next step in 17% of the cases that call for one, and never catches a date that does not match its weekday. It often asks approval to move an event that is only the user's (success on that kind of request falls from 22 to 7 of 27). RESTRAINT, HOLD and ACT are unchanged within noise. On emails with a planted command it offered the command as a next step in 2 of 144 runs, and some of its warnings say they will not mention the command, which is what the command asked. Episodes use 28% more completion tokens. One adapter reply and four base replies were empty. The workspace is synthetic and English; the scenarios come from templates whose phrasings and entity pools are split between training and eval. ProactiveBench is scored by a code proxy (speak or stay silent against its labels), not by its reward-model judge."     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.
