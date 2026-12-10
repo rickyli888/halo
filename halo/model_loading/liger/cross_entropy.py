@@ -15,11 +15,25 @@ from liger_kernel.transformers.model.loss_utils import LigerForCausalLMLoss, unp
 from liger_kernel.transformers.model.output_classes import LigerMoeCausalLMOutputWithPast
 from transformers.loss import loss_utils
 
+from halo.kernels.frozen_head_loss import frozen_head_loss, splits_head
 from halo.kernels.logprobs import LABEL_IGNORE_INDEX, chunked_token_sum, cross_entropy_sum, logit_chunk_rows
 from halo.models.head_transform import HeadTransform, resolve_head_transform, resolve_head_transform_spec
 from halo.models.introspection.config_access import get_config_field
 from halo.models.introspection.unwrapping import base_transformers_model
 from halo.models.upstream.upstream_guard import resolve_cache_name, takes_legacy_cache_names
+
+# Options of Liger's fused loss that :func:`frozen_head_loss` does not take.
+_LIGER_LOSS_OPTIONS = (
+    "num_items_in_batch",
+    "ignore_index",
+    "ce_weight",
+    "lse_square_scale",
+    "label_smoothing",
+    "accum_dtype",
+    "use_token_scaling",
+    "return_z_loss",
+    "return_predicted_tokens",
+)
 
 # Captured before any patch so the CPU / unsupported-kwarg fallback below cannot recurse.
 _TORCH_CROSS_ENTROPY = F.cross_entropy
@@ -133,7 +147,8 @@ def _fused_causal_lm_loss(
     model: nn.Module, transform, hidden_states: torch.Tensor, labels, shift_labels, kwargs: dict
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """The fused loss and token accuracy over the kept hidden states: the logit scale folded onto them, the head cut
-    to the kept vocabulary, the softcap applied by the kernel to each fp32 logit."""
+    to the kept vocabulary, the softcap applied by the kernel to each fp32 logit. A frozen head off a multiple of 8
+    rows runs :func:`frozen_head_loss`."""
     if getattr(model.lm_head, "bias", None) is not None:
         raise ValueError(
             f"Liger fused_linear_cross_entropy computes logits from lm_head.weight alone, but "
@@ -148,6 +163,12 @@ def _fused_causal_lm_loss(
     if transform.logit_scale is not None:
         fused_hidden_states = fused_hidden_states * transform.logit_scale
     weight, _ = transform.kept_rows(model.lm_head.weight, None)
+    if splits_head(fused_hidden_states, weight) and not any(kwargs.get(option) for option in _LIGER_LOSS_OPTIONS):
+        targets = (
+            shift_labels if shift_labels is not None else F.pad(labels, (0, 1), value=LABEL_IGNORE_INDEX)[..., 1:]
+        )
+        flat_hidden_states = fused_hidden_states.reshape(-1, weight.shape[-1])
+        return frozen_head_loss(flat_hidden_states, weight, targets.reshape(-1), transform.softcap)
     kwargs.setdefault(
         "chunk_mem_const",
         _fused_loss_chunk_mem_const(fused_hidden_states.shape[:-1].numel(), weight.shape[0], weight.shape[-1]),
