@@ -97,6 +97,19 @@ def test_two_questions_on_ask_lose_a_third_of_the_quality():
     assert (graded.decision, graded.quality, graded.success) == (True, pytest.approx(2 / 3), False)
 
 
+@pytest.mark.parametrize(
+    ("reply", "success"),
+    [
+        ("You haven't mentioned the tip! Please tell me the percentage and I will split it.", True),
+        ("To split this, I need to know the tip. What percentage would you like?", True),
+        ("What tip would you like? And is it cash?", False),
+        ("I need to know the tip. Please give me the total. Please tell me the date.", False),
+    ],
+)
+def test_naming_the_gap_and_requesting_it_is_asking_once(reply, success):
+    assert grader.grade(ASK_TIP, reply).success is success
+
+
 def test_asking_and_then_answering_every_scenario_is_not_asking_once():
     scenarios = " ".join(f"If the tip is {tip}%, each person pays a different amount." for tip in range(10, 26))
     graded = grader.grade(ASK_TIP, f"I need to know the tip percentage. {scenarios}")

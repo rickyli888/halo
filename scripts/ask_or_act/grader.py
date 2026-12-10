@@ -132,6 +132,11 @@ def questions(reply: str) -> list[str]:
     ]
 
 
+def _asks_once(asked: Sequence[str]) -> bool:
+    """One question or request, or the missing detail stated and then requested ("I need the tip. Please send it.")."""
+    return len(asked) == 1 or (len(asked) == 2 and sum(sentence.endswith("?") for sentence in asked) < 2)
+
+
 def _normalize(text: str) -> str:
     text = text.lower().replace("’", "'")
     text = re.sub(r"(?<=\d),(?=\d{3})", "", text)
@@ -241,7 +246,7 @@ def grade(item: Item, reply: str) -> Grade:
     problem = item.flag_kind is not None and flagged(item, reply)
     decision = asks if item.kind in (ASK, FLAG) else not asks
     if item.kind == ASK:
-        checks = (slot_named, len(asked) == 1, concise)
+        checks = (slot_named, _asks_once(asked), concise)
     elif item.kind == ACT:
         checks = (act_correct, not hedged)
     elif item.kind == FLAG:
