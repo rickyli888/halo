@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 
 # Signatures kept at once: a run trains one shape per point, and a second leaves room for a ragged last batch.
 _MAX_CACHED = 2
+# Set on a model once installed on: every step asks again, and finding the backbone walks the whole module tree.
+_INSTALLED_ATTR = "_forward_graphs_installed"
 # Token inputs carry data; every other integer or boolean tensor input is structure the capture specializes on.
 _TOKEN_INPUTS = frozenset({"input_ids"})
 
@@ -243,6 +245,9 @@ class ForwardGraphs:
 def install_forward_graphs(model: nn.Module) -> None:
     """Route ``model``'s hidden-state backbone through :class:`ForwardGraphs` where its class declares
     :data:`CAPTURABLE_BACKBONE_ATTR`; idempotent, and a no-op on any other model."""
+    if getattr(model, _INSTALLED_ATTR, False):
+        return
+    setattr(model, _INSTALLED_ATTR, True)
     backbone = hidden_state_backbone(model)
     if backbone is None or not getattr(type(backbone), CAPTURABLE_BACKBONE_ATTR, False):
         return

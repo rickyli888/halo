@@ -1,10 +1,13 @@
 #!/usr/bin/env python
-"""The SFT trainer's CUDA-graph replay reaches only a backbone whose class declares itself capturable."""
+"""The SFT trainer's CUDA-graph replay reaches only a backbone whose class declares itself capturable, found once."""
+
+from unittest import mock
 
 import pytest
 
 from halo.models.families.inkling2 import apply_inkling2_patches
 from halo.models.introspection.module_tree import hidden_state_backbone
+from halo.trainers import forward_graphs
 from halo.trainers.forward_graphs import ForwardGraphs, install_forward_graphs
 from tests.common.tiny_models import (
     TINY_DENSE_FAMILIES,
@@ -33,6 +36,16 @@ def test_any_other_backbone_keeps_its_forward(family):
     model = tiny_family_model(_FAMILIES[family])
     install_forward_graphs(model)
     assert "forward" not in vars(hidden_state_backbone(model))
+
+
+@pytest.mark.parametrize("family", ["inkling2_loop_text", "qwen3"])
+def test_only_the_first_step_searches_for_the_backbone(family):
+    apply_inkling2_patches()
+    model = tiny_family_model(_FAMILIES[family])
+    with mock.patch.object(forward_graphs, "hidden_state_backbone", wraps=hidden_state_backbone) as search:
+        install_forward_graphs(model)
+        install_forward_graphs(model)
+    assert search.call_count == 1
 
 
 if __name__ == "__main__":
