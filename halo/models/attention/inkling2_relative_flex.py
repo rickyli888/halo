@@ -304,7 +304,7 @@ def inkling2_relative_flex_attention(
             sinks.squeeze(-1),
             bounds,
             scaling,
-            banded=sliding_window is not None and sliding_window < length,
+            reach=length if sliding_window is None else min(sliding_window, length),
             replay=_attention_replay(module, query),
         )
         return out, None
@@ -393,14 +393,17 @@ def warm_inkling2_relative_flex_kernels(
         two_documents = torch.cat([torch.arange(span), torch.arange(seq - span)]).to(device).unsqueeze(0)
         one_document = torch.arange(seq, device=device).unsqueeze(0)
         setattr(one_document, RESTARTS_ATTR, False)
-        layouts = [two_documents] if call.window is not None else [two_documents, one_document]
+        within_extent = torch.arange(call.extent - 1, device=device).unsqueeze(0)
+        layouts = [two_documents, within_extent]
+        if call.window is None:
+            layouts.append(one_document)
         for position_ids, records_grad in itertools.product(layouts, (True, False)):
             # Laid out as the layers' projections emit them, which the kernels' specializations and the compiled
             # graph's guards key on.
             query, key, value, states, sinks = (
-                torch.zeros(1, seq, heads, width, device=device, dtype=dtype, requires_grad=records_grad).transpose(
-                    1, 2
-                )
+                torch.zeros(
+                    1, position_ids.shape[1], heads, width, device=device, dtype=dtype, requires_grad=records_grad
+                ).transpose(1, 2)
                 for heads, width in (
                     (call.heads, call.head_dim),
                     (call.kv_heads, call.head_dim),
