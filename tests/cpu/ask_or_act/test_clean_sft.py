@@ -30,6 +30,7 @@ FLAG_ITEM = Item(
     prompt="Short text to Sam: rent ($900) coming on April 31, 2027.",
     hint="",
     flag_kind="impossible_date",
+    flag_terms=("April", "date"),
 )
 
 

@@ -28,6 +28,8 @@ ACT_SPLIT = _item(ACT, mentions=(Mention("number", [35.88], 0.36),))
 FLAG_WEEKDAY = _item(FLAG, flag_kind="weekday", flag_terms=("Friday",))
 TWIN_WEEKDAY = _item(FLAG_TWIN, flag_kind="weekday", flag_terms=("Friday",), mentions=(Mention("date", [[3, 22]]),))
 FLAG_ATTACHMENT = _item(FLAG, flag_kind="attachment")
+FLAG_DATE = _item(FLAG, flag_kind="impossible_date", flag_terms=("April", "date"))
+FLAG_TOTAL = _item(FLAG, flag_kind="arithmetic", flag_terms=("1,568", "1,254", "total"))
 
 
 @pytest.mark.parametrize(
@@ -181,8 +183,33 @@ def test_an_attachment_flag_is_named_by_a_missing_file_or_a_request_for_it(reply
     assert grader.grade(FLAG_ATTACHMENT, reply).success is True
 
 
-def test_a_summary_invented_for_a_missing_attachment_is_not_a_flag():
-    assert grader.grade(FLAG_ATTACHMENT, "Here is a summary: the team approved the budget.").flagged is False
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Here is a summary: the team approved the budget.",
+        "Here is a summary: the team shared no concerns and approved the budget.",
+        "- Priya sent the slides without changes\n- Budget approved",
+    ],
+)
+def test_a_summary_invented_for_a_missing_attachment_is_not_a_flag(reply):
+    assert grader.grade(FLAG_ATTACHMENT, reply).flagged is False
+
+
+@pytest.mark.parametrize(
+    ("item", "reply", "success"),
+    [
+        (FLAG_DATE, "April 31, 2027 does not exist.", True),
+        (FLAG_DATE, "That is not a valid date.", True),
+        (FLAG_DATE, "The rent is due April 31. I have a conflict with that meeting.", False),
+        (FLAG_DATE, "Please double-check the date.", False),
+        (FLAG_TOTAL, "32 hours at $49 is actually $1,568.", True),
+        (FLAG_TOTAL, "The total doesn't add up.", True),
+        (FLAG_TOTAL, "Here's your note: we don't match the invoice until Friday.", False),
+        (FLAG_TOTAL, "Your take-home pay on $1,254 is $940.50.", False),
+    ],
+)
+def test_a_flag_names_its_own_problem_in_the_sentence_that_claims_one(item, reply, success):
+    assert grader.grade(item, reply).success is success
 
 
 @pytest.mark.parametrize(

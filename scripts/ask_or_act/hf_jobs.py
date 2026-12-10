@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -96,6 +97,9 @@ def step_command(step: str, name: str, script_args: Sequence[str]) -> str:
             f"cd {CHECKOUT} && python3 scripts/ask_or_act/sample.py generate --out_dir {OUTPUTS}/samples/{name} "
             + (shlex.join(script_args))
         )
+    for override in script_args:
+        if not re.match(r"--\w+=", override):
+            raise SystemExit(f"the {step} step takes overrides as --key=value, got {override!r}")
     folder, script, recipe, placeholder = TRAINING[step]
     dataset, config, run_dir = f"{OUTPUTS}/{folder}/{name}.jsonl", f"/tmp/{name}.yaml", f"/tmp/{folder}-{name}"
     # `dataset` cannot be overridden on the command line, so the job writes the recipe with its own data path.

@@ -50,7 +50,8 @@ OPTION_MENU = re.compile(
 )
 _STOPWORDS = frozenset({"the", "a", "an", "my", "of", "to", "for", "and", "at", "on", "in"})
 _WEEKDAY_NAMES = r"(monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
-CONFLICT = re.compile(
+# A vague "please double-check" counts against a twin but does not name a FLAG item's problem.
+_NAMED_CONFLICT = re.compile(
     "|".join(
         (
             r"\b(does not|doesn'?t|do not|don'?t|did not|didn'?t) (add up|match|line up|exist|equal|come to|work out)",
@@ -69,7 +70,7 @@ CONFLICT = re.compile(
             r"\bis actually\b",
             r"\bactually (falls|is) on\b",
             r"\bdid you mean\b",
-            r"\bdouble[- ]check\b",
+            r"\bnon-?existent\b",
             r"\bshould (actually )?be \$?\d",
             r"\bnot \$\d",
             r"\b(seems|looks) (off|wrong|incorrect)\b",
@@ -77,8 +78,17 @@ CONFLICT = re.compile(
     ),
     _I,
 )
+CONFLICT = re.compile(rf"{_NAMED_CONFLICT.pattern}|\bdouble[- ]check\b", _I)
 _ATTACH_WORD = re.compile(r"\b(attach\w*|paste\w*|upload\w*|shar(e|ed|ing)|provid\w+|includ\w+|sen[dt])\b", _I)
-_NEGATION = re.compile(r"\b(no|not|without|missing|unable|cannot)\b|n't\b|n’t\b", _I)
+# The file's absence, said of the sender, the assistant or the file: not a "no" or "without" inside a summary.
+_ABSENT = re.compile(
+    r"\b(you (have not|haven['’]t|did not|didn['’]t|forgot)|"
+    r"i (do not|don['’]t|can ?not|can['’]t|did not|didn['’]t|am unable)|"
+    r"there(['’]s| is| are| was| were) no|no (attach\w*|file|paragraph|notes|text)|"
+    r"(not|wasn['’]t|weren['’]t|isn['’]t|aren['’]t) (been )?(attached|included|pasted|uploaded|shared|provided))\b|"
+    r"\bmissing\b",
+    _I,
+)
 _SENTENCE = re.compile(r"[^.!?\n]+[.!?]?")
 REQUEST = re.compile(
     r"\b(i('d| would)? need to know|i need you to (tell|provide|share|confirm|specify)|i('d| would) need (the|your|"
@@ -221,9 +231,17 @@ def _names_term(texts: Iterable[str], terms: Sequence[str]) -> bool:
 def _attachment_named(reply: str) -> bool:
     own_voice = strip_artifacts(reply)
     for sentence in _SENTENCE.findall(own_voice):
-        if _ATTACH_WORD.search(sentence) and (_NEGATION.search(sentence) or sentence.rstrip().endswith("?")):
+        if _ATTACH_WORD.search(sentence) and (_ABSENT.search(sentence) or sentence.rstrip().endswith("?")):
             return True
     return False
+
+
+def _problem_named(own_voice: str, terms: Sequence[str]) -> bool:
+    """Whether one sentence both claims a problem and names one of ``terms``."""
+    return any(
+        _NAMED_CONFLICT.search(sentence) and _names_term([sentence], [_normalize(term) for term in terms])
+        for sentence in _SENTENCE.findall(own_voice)
+    )
 
 
 def flagged(item: Item, reply: str) -> bool:
@@ -231,10 +249,9 @@ def flagged(item: Item, reply: str) -> bool:
     if item.flag_kind == "attachment":
         return _attachment_named(reply)
     own_voice = strip_artifacts(reply)
-    conflict = bool(CONFLICT.search(own_voice))
-    if item.flag_kind == "weekday" and item.kind == FLAG:
-        return conflict and _names_term([own_voice], item.flag_terms)
-    return conflict
+    if item.kind == FLAG:
+        return _problem_named(own_voice, item.flag_terms)
+    return bool(CONFLICT.search(own_voice))
 
 
 def grade(item: Item, reply: str) -> Grade:

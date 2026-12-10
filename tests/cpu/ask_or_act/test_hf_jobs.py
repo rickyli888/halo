@@ -9,7 +9,7 @@ import yaml
 from scripts.ask_or_act import hf_jobs
 
 
-def _job(step: str) -> list[str]:
+def _job(step: str, script_args: tuple[str, ...] = ()) -> list[str]:
     return hf_jobs.build_job(
         step,
         name="smoke",
@@ -17,7 +17,7 @@ def _job(step: str) -> list[str]:
         timeout=hf_jobs.TIMEOUTS[step],
         bucket="me/runs",
         checkout=Path("/tmp/ft"),
-        script_args=["--limit", "20", "--note", "a b"],
+        script_args=script_args,
     )
 
 
@@ -26,7 +26,7 @@ def _values(argv: list[str], flag: str) -> list[str]:
 
 
 def test_the_eval_job_tests_then_evaluates_in_the_halo_image_and_writes_to_the_bucket():
-    argv = _job("eval")
+    argv = _job("eval", ("--limit", "20", "--note", "a b"))
     assert hf_jobs.HALO_IMAGE in argv
     assert (_values(argv, "--secrets"), _values(argv, "--timeout")) == (["HF_TOKEN"], ["45m"])
     assert _values(argv, "-v") == ["/tmp/ft:/ft:ro", "hf://buckets/me/runs:/outputs"]
@@ -103,6 +103,17 @@ def test_the_pair_job_runs_base_then_adapter_on_the_same_arguments_and_compares(
 def test_the_pair_job_refuses_to_run_without_an_adapter():
     with pytest.raises(SystemExit, match="--adapter"):
         hf_jobs.step_command("pair", "v1", ["--seeds", "0"])
+
+
+@pytest.mark.parametrize("step", ["train", "sft"])
+@pytest.mark.parametrize("script_args", [("--max_length", "512"), ("--max_length=512", "3")])
+def test_a_training_override_the_trainer_would_refuse_is_refused_before_the_job_is_submitted(step, script_args):
+    with pytest.raises(SystemExit, match="--key=value"):
+        _job(step, script_args)
+
+
+def test_training_overrides_reach_the_trainer():
+    assert "--report_to=none --output_dir=/tmp/sft-smoke --max_length=512;" in _job("sft", ("--max_length=512",))[-1]
 
 
 if __name__ == "__main__":

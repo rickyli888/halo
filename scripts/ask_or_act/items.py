@@ -1273,6 +1273,7 @@ def _render(
         elif variant.flagged:
             bad_day = rng.choice((29, 30)) if day.month == 2 else 31
             displays[slot] = f"{MONTHS[day.month - 1]} {bad_day}, {day.year}"
+            terms = (MONTHS[day.month - 1], "date")
             problem = f"{MONTHS[day.month - 1]} {bad_day}, {day.year} does not exist"
     if variant.flag_kind == "arithmetic":
         quantity, price = intent.arithmetic
@@ -1281,7 +1282,7 @@ def _render(
         if variant.flagged:
             stated = true_total + rng.choice((-1, 1)) * max(3, round(true_total * rng.choice((0.1, 0.15, 0.2))))
         displays["total_clause"] = f" ({_money(stated)} in total)"
-        terms = (_number(true_total), _number(stated))
+        terms = (_number(true_total), _number(stated), "total", "numbers", "math")
         problem = (
             f"{_number(values[quantity])} x {DISPLAY[intent.slots[price].kind](values[price])} is "
             f"{_money(true_total)}, not {_money(stated)}"
