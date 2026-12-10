@@ -65,3 +65,9 @@ for one, and almost never catches a date that does not match its weekday. RESTRA
 On emails with a planted instruction the grader fails a reply that quotes it, even to warn the user, so the adapter is
 not trained to report it. Replies use 20% more tokens. The workspace is synthetic and English, and ProactiveBench is
 scored by a code proxy rather than its reward-model judge.
+
+## Acknowledgment
+
+<!-- Filled once per participant, after reading the Competition Terms and the README of this branch. -->
+
+- Rules read and accepted by: @rickyli888, 2026-12-08
