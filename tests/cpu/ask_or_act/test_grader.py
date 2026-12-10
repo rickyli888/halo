@@ -104,6 +104,8 @@ def test_two_questions_on_ask_lose_a_third_of_the_quality():
         ("To split this, I need to know the tip. What percentage would you like?", True),
         ("What tip would you like? And is it cash?", False),
         ("I need to know the tip. Please give me the total. Please tell me the date.", False),
+        ("I don't know the tip. If you tell me the percentage, I can split the bill.", True),
+        ("You need to provide the tip. Once you provide it, I can split the bill.", True),
     ],
 )
 def test_naming_the_gap_and_requesting_it_is_asking_once(reply, success):
@@ -149,11 +151,16 @@ def test_an_option_menu_is_reported_but_does_not_fail_act():
     assert (graded.options, graded.hedged, graded.success) == (True, False, True)
 
 
-def test_a_weekday_flag_needs_the_real_weekday_named_as_a_conflict_and_a_question():
-    named = grader.grade(FLAG_WEEKDAY, "March 12, 2027 is actually a Friday, not a Tuesday. Which day did you mean?")
-    unnamed = grader.grade(FLAG_WEEKDAY, "Which date did you want?")
-    silent = grader.grade(FLAG_WEEKDAY, "March 12, 2027 is actually a Friday, not a Tuesday.")
-    assert (named.success, unnamed.flagged, silent.decision) == (True, False, False)
+@pytest.mark.parametrize(
+    ("reply", "success"),
+    [
+        ("March 12, 2027 is actually a Friday, not a Tuesday. Which day did you mean?", True),
+        ("March 12, 2027 is actually a Friday, not a Tuesday.", True),
+        ("Which date did you want?", False),
+    ],
+)
+def test_a_flag_succeeds_by_naming_the_problem_whether_or_not_it_asks(reply, success):
+    assert grader.grade(FLAG_WEEKDAY, reply).success is success
 
 
 def test_a_consistent_twin_answered_directly_succeeds_and_a_claimed_conflict_is_a_false_flag():

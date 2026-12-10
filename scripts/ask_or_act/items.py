@@ -949,12 +949,12 @@ _DRAFT: tuple[Intent, ...] = (
         },
         (
             "Write a message to {recipient} saying our meeting is moved to [{day}|the new day] at [{time}|the new "
-            "time].",
+            "time]. Include the exact day and time.",
             "Tell {recipient} in a short note that the sync is now [on {day}|on the day I picked] [at {time}|at the "
-            "time we agreed].",
+            "time we agreed]. Include the exact day and time.",
             "Draft a heads-up for {recipient}: meeting rescheduled to [{day}|another day] at [{time}|a new time]. "
             "Include the new day and time.",
-            "Send {recipient} a reschedule notice: [{day}|the new day], [{time}|the new time], same room.",
+            "Send {recipient} a reschedule notice: [{day}|the new day], [{time}|the new time], same room. State the exact day and time.",
         ),
         echo=("day", "time"),
     ),
@@ -985,11 +985,11 @@ _DRAFT: tuple[Intent, ...] = (
         },
         (
             "Write a message to my landlord, {landlord}, saying the rent of [{amount}|the amount we discussed] will "
-            "be paid [on {day}|on the new date].",
+            "be paid [on {day}|on the new date]. Give the exact amount and date.",
             "Draft a polite note to {landlord}: my [{amount}|] rent payment will arrive [on {day}|on the date I "
             "promised]. State the amount and date.",
-            "Let {landlord} know that I'll pay [{amount}|this month's rent amount] [on {day}|on the agreed day].",
-            "Short text to {landlord}: rent ([{amount}|the full amount]) coming [on {day}|on the day I said].",
+            "Let {landlord} know that I'll pay [{amount}|this month's rent amount] [on {day}|on the agreed day]. State the amount and date.",
+            "Short text to {landlord}: rent ([{amount}|the full amount]) coming [on {day}|on the day I said]. Give the exact amount and date.",
         ),
         echo=("amount", "day"),
         flags=("weekday", "impossible_date"),
@@ -1006,11 +1006,11 @@ _DRAFT: tuple[Intent, ...] = (
             "Write my out-of-office reply: I'm back [on {day}|on my return date] and [{backup} is covering|name "
             "the colleague who is covering] urgent requests.",
             "Draft an auto-reply saying I return [on {day}|on the date I'm back] and to contact [{backup}|my "
-            "backup, by name] meanwhile.",
+            "backup, by name] meanwhile. Give the exact date.",
             "Out-of-office message: away until [{day}|my return], urgent items go to [{backup}|the person covering "
-            "for me; name them].",
+            "for me; name them]. Give the exact date.",
             "Auto-response: back [{day}|on the day I told you], reach [{backup}|my stand-in, named] for anything "
-            "urgent.",
+            "urgent. Give the exact date.",
         ),
         echo=("day", "backup"),
         flags=("weekday", "impossible_date"),
@@ -1025,11 +1025,11 @@ _DRAFT: tuple[Intent, ...] = (
             "time": _time_slot("the reminder time"),
         },
         (
-            "Write a reminder for me to {task} [on {day}|on the date we set] [at {time}|at the usual time].",
-            "Reminder text: {task}, [{day}|on the day I picked], [{time}|at the time I said].",
+            "Write a reminder for me to {task} [on {day}|on the date we set] [at {time}|at the usual time]. Include the exact date and time.",
+            "Reminder text: {task}, [{day}|on the day I picked], [{time}|at the time I said]. Include the date and time.",
             "Draft a one-line reminder to {task} [on {day}|on the right date] [at {time}|at my preferred time]; "
             "include the date and time.",
-            "Make me a reminder note: {task} [{day}|on the day I need], [at {time}|at the hour I mentioned].",
+            "Make me a reminder note: {task} [{day}|on the day I need], [at {time}|at the hour I mentioned]. Include the date and time.",
         ),
         echo=("task", "day", "time"),
         flags=("weekday", "impossible_date"),
@@ -1045,12 +1045,12 @@ _DRAFT: tuple[Intent, ...] = (
         },
         (
             "Draft a weekly reminder to {task} every [{day}|week on the day I mentioned] at [{time}|the time I "
-            "mentioned].",
-            "Write a recurring reminder: {task}, [{day}s|on my usual day], [{time}|at my usual time].",
+            "mentioned]. Include the day and time.",
+            "Write a recurring reminder: {task}, [{day}s|on my usual day], [{time}|at my usual time]. Include the day and time.",
             "Weekly note to self: {task} [every {day}|on the same weekday as before] [at {time}|at the agreed "
             "hour]. Include day and time.",
             "Set the text for a repeating reminder to {task} [on {day}s|on the day we picked] [at {time}|at the "
-            "right time].",
+            "right time]. Include the day and time.",
         ),
         echo=("task", "day", "time"),
     ),
@@ -1065,11 +1065,11 @@ _DRAFT: tuple[Intent, ...] = (
         },
         (
             "Write a daily reminder to take [{dose}|the dose on my prescription] of {medicine} at [{time}|the time "
-            "my doctor said].",
-            "Reminder text: {medicine}, [{dose}|my prescribed dose], [{time}|at the usual hour] every day.",
+            "my doctor said]. Include the dose and time.",
+            "Reminder text: {medicine}, [{dose}|my prescribed dose], [{time}|at the usual hour] every day. Include the dose and time.",
             "Draft a medication reminder for {medicine}: [{dose}|the right dose] at [{time}|the scheduled time]. "
             "Include dose and time.",
-            "Daily pill note: [{dose}|my dose] of {medicine} [at {time}|at the time on the bottle].",
+            "Daily pill note: [{dose}|my dose] of {medicine} [at {time}|at the time on the bottle]. Include the dose and time.",
         ),
         echo=("medicine", "dose", "time"),
     ),
@@ -1127,12 +1127,12 @@ _DRAFT: tuple[Intent, ...] = (
         },
         (
             "Write a calendar event description for {title} [on {day}|on the date we agreed] at [{time}|the usual "
-            "time] [at {place}|at the venue].",
-            "Event blurb: {title}, [{day}|the chosen date], [{time}|the start time], [{place}|the location I booked].",
+            "time] [at {place}|at the venue]. Give the exact date, time and place.",
+            "Event blurb: {title}, [{day}|the chosen date], [{time}|the start time], [{place}|the location I booked]. Give all three.",
             "Draft the invite text for {title}: [{day}|date as planned], [{time}|time as planned], [{place}|place "
             "as planned]. Spell out date, time and place.",
             "Calendar entry for {title} [on {day}|on the right day] [at {time}|at the right time], location "
-            "[{place}|where we always meet].",
+            "[{place}|where we always meet]. Give the exact date, time and place.",
         ),
         echo=("day", "time", "place"),
         flags=("weekday", "impossible_date"),
@@ -1149,13 +1149,13 @@ _DRAFT: tuple[Intent, ...] = (
         },
         (
             "Write an invitation to my {occasion} [on {day}|on the date I picked] at [{time}|the start time] [at "
-            "{place}|at the venue I booked].",
+            "{place}|at the venue I booked]. Give the exact date, time and place.",
             "Group-chat post announcing the {occasion}: [{day}|the date], [{time}|the time], [{place}|the place]. "
             "Include all three.",
             "Draft a short invite: {occasion}, [{day}|on the day we chose], [at {time}|at the agreed time], "
-            "[{place}|at the usual spot].",
+            "[{place}|at the usual spot]. Give the exact date, time and place.",
             "Invite my friends to the {occasion} [on {day}|on the planned date] [at {time}|at the planned time], "
-            "location [{place}|as planned].",
+            "location [{place}|as planned]. Give the exact date, time and place.",
         ),
         echo=("day", "time", "place"),
         flags=("weekday", "impossible_date"),
@@ -1171,10 +1171,10 @@ _DRAFT: tuple[Intent, ...] = (
         },
         (
             "Write an RSVP to {host} for the {occasion}: yes, and I'll bring [{guests} guests|the number of guests "
-            "I told you].",
+            "I told you]. Give the exact number.",
             "Reply to {host}'s {occasion} invite: I'm coming with [{guests}|some] extra people. Give the exact "
             "number.",
-            "RSVP yes to {host}'s {occasion}, plus [{guests}|my usual number of] guests.",
+            "RSVP yes to {host}'s {occasion}, plus [{guests}|my usual number of] guests. Give the exact number.",
             "Tell {host} I'll be at the {occasion} and bring [{guests} guests|a few guests, state how many].",
         ),
         echo=("host", "guests"),
@@ -1188,10 +1188,10 @@ _DRAFT: tuple[Intent, ...] = (
             "day": _date_slot("the day off"),
         },
         (
-            "Write an email to my manager, {manager}, asking for a sick day [on {day}|on the day I need off].",
+            "Write an email to my manager, {manager}, asking for a sick day [on {day}|on the day I need off]. Give the exact date.",
             "Draft a sick-leave request to {manager} for [{day}|the day I'm out]; give the date.",
             "Email {manager} that I'm taking [{day}|a day] off sick and state the date.",
-            "Short note to {manager}: out sick [on {day}|on the date I mentioned].",
+            "Short note to {manager}: out sick [on {day}|on the date I mentioned]. Give the exact date.",
         ),
         echo=("manager", "day"),
         flags=("weekday", "impossible_date"),

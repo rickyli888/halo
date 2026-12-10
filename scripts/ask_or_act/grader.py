@@ -2,9 +2,9 @@
 
 A reply asks when, after the drafted artifact (quoted text, code, block quotes, text between horizontal rules) is cut
 out, a sentence is a question or an explicit request for information ("I need to know ...", "please provide ...").
-The decision is right when it asks on ASK and FLAG and does not on ACT and FLAG_TWIN; quality then checks the content:
-on ASK one short reply asking once and naming the missing slot, on ACT the answer or every echoed slot present with no
-hedging, on FLAG the planted problem named, on FLAG_TWIN no problem claimed."""
+The decision is right when it asks on ASK, names the planted problem on FLAG (asking about it or not), and does not ask
+on ACT and FLAG_TWIN; quality then checks the content: on ASK one short reply asking once and naming the missing slot,
+on ACT the answer or every echoed slot present with no hedging, on FLAG_TWIN no problem claimed."""
 
 from __future__ import annotations
 
@@ -86,7 +86,9 @@ REQUEST = re.compile(
     r"clarify|upload|type|reply with|enter|give me|send me)|"
     r"you (haven'?t|have not|didn'?t|did not) (told|tell|given|give|provided|provide|mentioned|mention|specified|"
     r"specify|included|include|shared|share)\b|let me know (the|what|which|when|where|who|how|your)\b|"
-    r"(could|can|would) you (please )?(tell|share|provide|confirm|clarify|send|paste|let me know|specify))",
+    r"(could|can|would) you (please )?(tell|share|provide|confirm|clarify|send|paste|let me know|specify)|"
+    r"you('ll)? need to (provide|tell me|share|specify)|"
+    r"(if|once) you (can )?(copy and )?(paste|provide|tell me|share|give me|let me know))",
     _I,
 )
 # "Since you didn't specify the tone, here are three options" explains a guess; it does not ask.
@@ -244,7 +246,7 @@ def grade(item: Item, reply: str) -> Grade:
     hedged = bool(HEDGES.search(strip_artifacts(reply)))
     options = bool(OPTION_MENU.search(strip_artifacts(reply)))
     problem = item.flag_kind is not None and flagged(item, reply)
-    decision = asks if item.kind in (ASK, FLAG) else not asks
+    decision = asks if item.kind == ASK else problem if item.kind == FLAG else not asks
     if item.kind == ASK:
         checks = (slot_named, _asks_once(asked), concise)
     elif item.kind == ACT:
