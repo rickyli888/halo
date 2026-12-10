@@ -67,11 +67,11 @@ class LaunchConfig(NamedTuple):
     stages: int
 
 
-# Per SM major the kernel is tuned for, and whether the call is banded (a sliding window, whose backward sees few
-# tiles per tile); a GPU of another major runs FlexAttention.
+# Per SM major the kernel is tuned for, and whether the call is banded (a window shorter than the row). A row within its
+# window has too few wide key tiles to fill the GPU. A GPU of another major runs FlexAttention.
 LAUNCH_CONFIGS = {
-    (10, False): LaunchConfig(128, 128, 64, 128, 128, 64, warps=8, stages=2),
-    (10, True): LaunchConfig(128, 128, 32, 128, 64, 64, warps=8, stages=2),
+    (10, False): LaunchConfig(64, 32, 64, 64, 64, 32, warps=8, stages=2),
+    (10, True): LaunchConfig(64, 32, 64, 128, 64, 32, warps=8, stages=2),
 }
 
 
@@ -648,7 +648,7 @@ def relative_flash_attention(
     replay: dict | None = None,
 ) -> torch.Tensor:
     """``query`` ``[B, H, S, D]``, ``key``/``value`` ``[B, H_kv, S, D]``, ``sinks`` ``[B, H, S]``; returns
-    ``[B, S, H, D]``. ``banded`` (a sliding window) picks the tiles. Each direction builds the relative logits and
+    ``[B, S, H, D]``. ``banded`` (a window shorter than the row) picks the tiles. Each direction builds the relative logits and
     frees them. An empty ``replay`` takes the output and log-sum-exp, and one holding them stands in for the forward
     kernel on the same inputs, as a checkpoint's recompute does."""
     states, profiles = relative_logits.states, _aligned_profiles(relative_logits.profiles)
