@@ -2,7 +2,7 @@
 """Inkling 2's short-convolution kernels (``halo/kernels/short_convolution.py``) against Inkling-2-Mini's convolution
 modules on their eager forwards, static and dynamic taps: outputs and the gradients of the input and the dynamic taps'
 projection input, over batched rows with a padding mask and over a packed row whose taps stop at document starts,
-under Triton's interpreter in a fresh process."""
+under Triton's interpreter in a fresh process; static taps keep no input for the backward."""
 
 import pytest
 
@@ -34,7 +34,11 @@ def run(module, x, dynamic_input, mask, positions, kernel):
         leaves.append(dynamic_input)
     if kernel:
         if dynamic_input is None:
-            out = short_convolution(x, module.conv1d.weight.squeeze(1).detach(), None, mask, positions, math.sqrt(5))
+            kept = []
+            with torch.autograd.graph.saved_tensors_hooks(lambda saved: kept.append(saved.data_ptr()) or saved, lambda kept: kept):
+                out = short_convolution(x, module.conv1d.weight.squeeze(1).detach(), None, mask, positions, math.sqrt(5))
+            if x.data_ptr() in kept:
+                mismatches.append("static taps keep the input")
         else:
             batch, seq_len, _ = x.shape
             dynamic = module.weight_proj(dynamic_input).view(batch, seq_len, HEADS, KERNEL)
