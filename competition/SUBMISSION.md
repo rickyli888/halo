@@ -43,7 +43,8 @@ One B300, on this branch and on `base_commit`. <!-- minutes: from the scored run
 ## Limits
 
 - Measured on one B300 only. The relative flash kernel runs on Blackwell; other GPUs keep FlexAttention.
-- Captured graphs cover single-GPU SFT of Inkling 2, and a new input shape captures again.
+- Captured graphs cover single-GPU SFT of Inkling 2. Every new input shape captures again, so a step at a length not seen
+  before is slower than on the base commit; data whose lengths keep changing should set `HALO_FORWARD_GRAPHS=0`.
 - FlashAttention 4 takes the far keys only past 2,048 tokens, on unpacked, unpadded rows.
 
 ## Acknowledgment
