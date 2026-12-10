@@ -1,7 +1,7 @@
 """Triton kernels for Inkling-2-Mini's message gates around their three projections: the unweighted-RMS-normalized hidden
 state and message side by side in the down projection's dtype, and ``(1 - tanh(f)) * hidden + tanh(m) * message`` from
 the two gate projections, one launch per direction each. The states may be rows of a wider stack (an ``unbind`` of
-the messages); widths and row strides are runtime arguments."""
+the messages); widths and row strides are specialized, so a model's layout compiles once."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from triton.language.extra import libdevice
 
 _BLOCK = 1024
 _NUM_WARPS = 8
-_RUNTIME_ARGS = ["width", "hidden_stride", "message_stride"]
 
 
 @triton.jit
@@ -55,7 +54,7 @@ def _normalize_row_backward(x_ptr, grad_ptr, dx_ptr, row, width, stride, eps, BL
         tl.store(dx_ptr + row * width + cols, dx.to(dx_ptr.dtype.element_ty), mask=cols < width)
 
 
-@triton.jit(do_not_specialize=_RUNTIME_ARGS)
+@triton.jit
 def _input_forward_kernel(hidden_ptr, message_ptr, out_ptr, width, hidden_stride, message_stride, eps,
                           BLOCK: tl.constexpr):  # fmt: skip
     row = tl.program_id(0).to(tl.int64)
@@ -63,7 +62,7 @@ def _input_forward_kernel(hidden_ptr, message_ptr, out_ptr, width, hidden_stride
     _normalize_row(message_ptr, out_ptr + width, row, width, message_stride, eps, BLOCK)
 
 
-@triton.jit(do_not_specialize=_RUNTIME_ARGS)
+@triton.jit
 def _input_backward_kernel(hidden_ptr, message_ptr, grad_ptr, dhidden_ptr, dmessage_ptr, width, hidden_stride,
                            message_stride, eps, BLOCK: tl.constexpr):  # fmt: skip
     row = tl.program_id(0).to(tl.int64)
@@ -81,7 +80,7 @@ def _mix_terms(hidden_ptr, message_ptr, forget_ptr, gain_ptr, row, cols, width, 
     return hidden, message, forget, gain
 
 
-@triton.jit(do_not_specialize=_RUNTIME_ARGS)
+@triton.jit
 def _mix_forward_kernel(hidden_ptr, message_ptr, forget_ptr, gain_ptr, out_ptr, width, hidden_stride, message_stride,
                         BLOCK: tl.constexpr):  # fmt: skip
     row = tl.program_id(0).to(tl.int64)
@@ -93,7 +92,7 @@ def _mix_forward_kernel(hidden_ptr, message_ptr, forget_ptr, gain_ptr, out_ptr, 
     tl.store(out_ptr + row * width + cols, out.to(out_ptr.dtype.element_ty), mask=cols < width)
 
 
-@triton.jit(do_not_specialize=_RUNTIME_ARGS)
+@triton.jit
 def _mix_backward_kernel(
     hidden_ptr, message_ptr, forget_ptr, gain_ptr, grad_ptr, dhidden_ptr, dmessage_ptr, dforget_ptr, dgain_ptr, width,
     hidden_stride, message_stride, BLOCK: tl.constexpr,

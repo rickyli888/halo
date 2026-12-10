@@ -1,7 +1,7 @@
 """Triton kernels for Inkling 2's short convolutions: a depthwise causal convolution over the sequence, its residual
 and its output scale, one launch per direction, on static per-channel taps or on static taps plus per-token taps shared
-within a channel group. With ``positions`` a tap stops at its token's document start. Lengths, strides and flags are
-runtime arguments, so one dtype layout compiles once."""
+within a channel group. With ``positions`` a tap stops at its token's document start. Lengths, tap strides and flags
+are runtime arguments, so a dtype layout and channel count compile once."""
 
 from __future__ import annotations
 
@@ -14,10 +14,10 @@ _BLOCK_T = 32
 # Channels per program on static taps; on dynamic taps a program covers one channel group.
 _BLOCK_C = 128
 _NUM_WARPS = 4
-# Specialized, a length off a multiple of 16, a stride of 1 or a flag at 1 would compile another binary mid-run.
+# Specialized, a length off a multiple of 16, a stride of 1 or a flag at 1 would compile another binary mid-run. The
+# channel and group widths stay specialized: their multiple of 16 is what lets a load read 16 bytes at a time.
 _RUNTIME_ARGS = [
-    "seq_len", "channels", "group_width", "tap_offset", "tap_channel_stride", "tap_lag_stride", "position_stride",
-    "has_mask", "has_positions",
+    "seq_len", "tap_offset", "tap_channel_stride", "tap_lag_stride", "position_stride", "has_mask", "has_positions",
 ]  # fmt: skip
 
 
