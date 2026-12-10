@@ -64,8 +64,10 @@ def generate_samples(args: argparse.Namespace) -> None:
             seed=args.seed,
         )
         conversations = [
-            [{"role": "system", "content": system[item.item_id]}] * (item.item_id in system)
-            + [{"role": "user", "content": item.prompt}]
+            [
+                *([{"role": "system", "content": system[item.item_id]}] if item.item_id in system else []),
+                {"role": "user", "content": item.prompt},
+            ]
             for item in chosen
         ]
         outputs = llm.chat(

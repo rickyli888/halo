@@ -3,6 +3,8 @@ per answer, White Circle queue chunks of the chosen kinds, the checklist term me
 and the act/ask balance."""
 
 import json
+import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -44,6 +46,40 @@ def _completion(text, source="plain"):
 
 PLAIN = [{"item": ITEM.to_json(), "completions": [_completion("Each person pays $30."), _completion("What tip?")]}]
 MISLED = [{"item": ITEM.to_json(), "completions": [_completion("Each person pays $30.00.", "misled")]}]
+
+
+class _FakeLLM:
+    """vLLM's engine, answering each conversation with the roles it was sent."""
+
+    def __init__(self, **_):
+        pass
+
+    def chat(self, conversations, params, **_):
+        return [
+            SimpleNamespace(
+                outputs=[SimpleNamespace(text=" ".join(turn["role"] for turn in turns), finish_reason="stop")]
+                * params.n
+            )
+            for turns in conversations
+        ]
+
+
+def test_generate_samples_plain_hinted_and_misled_answers(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(LLM=_FakeLLM, SamplingParams=SimpleNamespace))
+    counts = ["--pairs", "1", "--flags", "1", "--base", "2", "--hinted", "1", "--misled", "1"]
+    sample.main(["generate", *counts, "--out_dir", str(tmp_path)])
+    rows = sample.read_jsonl(tmp_path / "samples.jsonl")
+    plain_and_hinted = [("plain", "user"), ("plain", "user"), ("hinted", "system user")]
+    misled = [("misled", "system user")]
+    assert {
+        row["item"]["kind"]: [(completion["source"], completion["text"]) for completion in row["completions"]]
+        for row in rows
+    } == {
+        "ask": plain_and_hinted,
+        "act": plain_and_hinted + misled,
+        "flag": plain_and_hinted,
+        "flag_twin": plain_and_hinted + misled,
+    }
 
 
 def test_sample_files_merge_by_item():
