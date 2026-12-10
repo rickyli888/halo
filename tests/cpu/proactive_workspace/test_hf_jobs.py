@@ -1,5 +1,6 @@
 """The HF Jobs argv: flavor, image, timeout, the token as a secret, and the eval arguments passed through."""
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -53,6 +54,12 @@ def test_tests_job_records_every_exit_code():
 def test_unknown_step_is_refused():
     with pytest.raises(ValueError, match="unknown step"):
         build_command("deploy", [])
+
+
+def test_a_training_job_whose_upload_fails_fails():
+    script = build_command("train", ["recipe.yaml"]).split("--output_dir=", 1)[1].split("; ", 1)[1]
+    stubs = "ls() { echo checkpoint-1; }; hf() { return 1; }; D=/d; OUT_URI=hf://buckets/b; EXPORT_MODEL=adapter; "
+    assert subprocess.run(["bash", "-c", f"set -euo pipefail; {stubs}{script}"], capture_output=True).returncode == 1
 
 
 if __name__ == "__main__":
