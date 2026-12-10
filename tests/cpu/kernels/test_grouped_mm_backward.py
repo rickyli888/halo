@@ -46,5 +46,14 @@ def test_int64_offsets_are_normalized_and_grads_keep_input_dtype():
     assert mat_b.grad is not None and mat_b.grad.dtype == torch.bfloat16
 
 
+@pytest.mark.parametrize("weight_trains", [False, True])
+def test_the_input_is_kept_only_for_a_trained_weight(weight_trains):
+    mat_a, mat_b, offs = _inputs()
+    kept = []
+    with torch.autograd.graph.saved_tensors_hooks(lambda saved: kept.append(saved.data_ptr()) or saved, lambda x: x):
+        grouped_mm(mat_a, mat_b.requires_grad_(weight_trains), offs=offs)
+    assert (mat_a.data_ptr() in kept) == weight_trains
+
+
 if __name__ == "__main__":
     raise SystemExit(pytest.main([__file__, "-v"]))
