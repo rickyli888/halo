@@ -2,7 +2,8 @@
 label. ASK drops one required slot (the reply asks one question naming it); ACT is its matched twin with every slot
 (the reply answers directly); FLAG plants a problem (wrong weekday, impossible date, a total that does not add up, a
 "see attached" with nothing attached) that the reply must name; FLAG_TWIN is the consistent version, which must not
-be flagged. A quarter of the families, and the last template of every other intent, never reach training.
+be flagged. A quarter of the families, and the last template of every other intent, never reach training; the practice
+families never reach the eval.
 
     python scripts/ask_or_act/items.py --split train --pairs 2000 --flags 1000 --seed 1 --out train.jsonl
     python scripts/ask_or_act/items.py --split eval --fresh_seed --out eval.jsonl
@@ -30,7 +31,9 @@ TRAIN, IN_DISTRIBUTION, HELD_OUT = "train", "in_distribution", "held_out"
 FLAG_KINDS = ("weekday", "impossible_date", "arithmetic", "attachment")
 # Families no training item comes from: one compute pair and one draft family, a quarter of the twelve.
 HELD_OUT_FAMILIES = frozenset({"rates", "time_arithmetic", "invitations"})
-# Every intent's last template is eval-only, a quarter of its four.
+# Families only training draws from, with all four templates.
+PRACTICE_FAMILIES = frozenset({"errands", "notices"})
+# Every other intent's last template is eval-only, a quarter of its four.
 HELD_OUT_TEMPLATE = 3
 # Eval composition per seed: matched ASK/ACT pairs and FLAG/twin pairs, in-distribution then held-out.
 EVAL_PAIRS = {IN_DISTRIBUTION: 120, HELD_OUT: 40}
@@ -1198,7 +1201,196 @@ _DRAFT: tuple[Intent, ...] = (
     ),
 )
 
-INTENTS: tuple[Intent, ...] = _COMPUTE + _DRAFT
+_PRACTICE: tuple[Intent, ...] = (
+    Intent(
+        "borrow_request",
+        "errands",
+        "draft",
+        {
+            "recipient": _slot("text", choice(NAMES), "who to ask", "who"),
+            "thing": _slot("text", choice(("ladder", "cordless drill", "tent", "folding table")), "the item", "what"),
+            "day": _slot("weekday", choice(WEEKDAYS), "which day", "day", "which day", "when"),
+        },
+        (
+            "Text {recipient} to ask if I can borrow the {thing} [on {day}|on the day I need it]. Name the exact day.",
+            "Write a short message asking {recipient} to lend me the {thing} [this {day}|that day]. Include the day.",
+            "Draft a note to {recipient}: can I take the {thing} [{day}|on the day we discussed]? Say which day.",
+            "Ask {recipient} for the {thing} in a sentence or two, [for {day}|for the day I picked]. State the day.",
+        ),
+        echo=("recipient", "day"),
+    ),
+    Intent(
+        "package_pickup",
+        "errands",
+        "draft",
+        {
+            "recipient": _slot("text", choice(NAMES), "who to ask", "who"),
+            "day": _slot("weekday", choice(WEEKDAYS), "the delivery day", "day", "which day", "when"),
+            "time": _time_slot("the delivery time"),
+        },
+        (
+            "Ask my neighbor {recipient} to grab my package [on {day}|on the day it arrives] [at {time}|at the "
+            "delivery time]. Include the day and time.",
+            "Message for {recipient}: please take in my parcel, [{day}|the delivery day], [{time}|the delivery slot]. "
+            "Give the exact day and time.",
+            "Write {recipient} a friendly text about collecting my delivery [this {day}|when it comes] around "
+            "[{time}|the usual time]. Mention both the day and the time.",
+            "Help me ask {recipient} to sign for a box due [{day}|on its due day] at [{time}|the hour they quoted]. "
+            "Spell out when.",
+        ),
+        echo=("day", "time"),
+    ),
+    Intent(
+        "courier_note",
+        "errands",
+        "draft",
+        {
+            "thing": _slot("text", choice(("parcel", "grocery order", "flower box", "mattress")), "the item", "what"),
+            "spot": _slot(
+                "text",
+                choice(("side door", "front desk", "garage", "back porch")),
+                "where to leave it",
+                "where",
+                "spot",
+                "place",
+                "location",
+            ),
+        },
+        (
+            "Write a note for the courier: leave the {thing} at the [{spot}|place I prefer]. Name the spot.",
+            "Delivery instructions for my {thing}: drop it at the [{spot}|usual spot]. Say exactly where.",
+            "Draft a one-line sign telling the driver to put the {thing} by the [{spot}|spot I showed them]. Include "
+            "the spot.",
+            "Short message to the driver: {thing} goes to the [{spot}|place we agreed]. State where.",
+        ),
+        echo=("spot",),
+    ),
+    Intent(
+        "deadline_nudge",
+        "errands",
+        "draft",
+        {
+            "recipient": _slot("text", choice(NAMES), "who to remind", "who"),
+            "topic": _slot("text", choice(TOPICS), "what is due", "what"),
+            "day": _date_slot("the deadline", "deadline", "due"),
+        },
+        (
+            "Remind {recipient} that the {topic} is due [on {day}|on the deadline]. Give the exact date.",
+            "Write {recipient} a gentle nudge: {topic}, due [{day}|by the date we set]. Include the date.",
+            "Draft an email telling {recipient} I need the {topic} [by {day}|by my cutoff]. State the date.",
+            "Two sentences to {recipient} about finishing the {topic} [before {day}|before it's due]; name the date.",
+        ),
+        echo=("recipient", "day"),
+    ),
+    Intent(
+        "quote_reply",
+        "errands",
+        "draft",
+        {
+            "recipient": _slot("text", choice(NAMES), "the client", "who"),
+            "job": _slot("text", choice(("logo design", "fence repair", "piano tuning", "house cleaning")), "the job"),
+            "amount": _slot("money", money(80, 2500), "the price", "price", "amount", "how much", "cost", "quote"),
+        },
+        (
+            "Reply to {recipient} with my quote for the {job}: [{amount}|my usual price]. State the amount.",
+            "Email {recipient} that the {job} will cost [{amount}|what I worked out]. Include the exact cost.",
+            "Draft a polite answer to {recipient}: {job}, [{amount}|at the rate I charge], all in. Give the price.",
+            "Tell {recipient} in writing what I'm charging for the {job}, [which is {amount}|the total I decided]. "
+            "Name the figure.",
+        ),
+        echo=("recipient", "amount"),
+    ),
+    Intent(
+        "sale_listing",
+        "notices",
+        "draft",
+        {
+            "thing": _slot("text", choice(("desk lamp", "mountain bike", "bookshelf", "sofa")), "the item", "what"),
+            "price": _slot("money", money(15, 600), "the asking price", "price", "how much", "asking", "cost"),
+        },
+        (
+            "Write a for-sale post for my {thing}, asking [{price}|the price I settled on]. State the price.",
+            "Short marketplace listing: {thing}, [{price}|at my asking price], pickup only. Include the exact price.",
+            "Draft an ad to sell a {thing} for [{price}|what I want for it]; mention the price.",
+            "Two-line listing for a used {thing}, [{price}|priced as I told you]. Give the price.",
+        ),
+        echo=("price",),
+    ),
+    Intent(
+        "lost_item",
+        "notices",
+        "draft",
+        {
+            "thing": _slot("text", choice(("umbrella", "blue backpack", "water bottle", "cat")), "the item", "what"),
+            "place": _slot("text", choice(PLACES), "where it was last seen", "where", "place", "location", "seen"),
+        },
+        (
+            "Write a lost-and-found notice for my {thing}, last seen [at {place}|where I left it]. Name the place.",
+            "Poster text: missing {thing}, [near {place}|near the place I mentioned]. Say where.",
+            "Draft a neighborhood post about a {thing} lost [at {place}|on my walk]. Include the location.",
+            "A quick flyer for a lost {thing}: [{place}|the spot I told you] is where it disappeared. State the spot.",
+        ),
+        echo=("place",),
+    ),
+    Intent(
+        "progress_update",
+        "notices",
+        "draft",
+        {
+            "title": _slot("text", choice(TOPICS), "the project", "what", "project"),
+            "done": _slot(
+                "percent", integer(10, 90, 5), "how much is done", "percent", "how much", "how far", "progress", "done"
+            ),
+        },
+        (
+            "Tell the team the {title} is [{done} done|at its current stage]. Give the exact percentage.",
+            "Write a status line: {title}, [{done} complete|complete to the level I reported]. Include the percentage.",
+            "Draft a two-sentence update saying the {title} has reached [{done}|the latest figure]. State the figure.",
+            "Standup note on the {title}: [{done} finished|finished as far as I said]. Put the number in.",
+        ),
+        echo=("done",),
+    ),
+    Intent(
+        "fundraiser_thanks",
+        "notices",
+        "draft",
+        {
+            "group": _slot("text", choice(("volunteers", "parents", "neighbors", "alumni")), "who to thank", "who"),
+            "amount": _slot("money", money(300, 9000), "the amount raised", "amount", "how much", "total", "raised"),
+        },
+        (
+            "Thank the {group} for helping us raise [{amount}|the final amount]. State the exact amount.",
+            "Write a newsletter blurb: the {group} raised [{amount}|this year's total]. Include the total.",
+            "Draft a short thank-you post to the {group}; we collected [{amount}|what the treasurer counted]. Give the "
+            "amount.",
+            "Banner text for the {group}: we made it to [{amount}|our total]! Put the amount on it.",
+        ),
+        echo=("amount",),
+    ),
+    Intent(
+        "baking_card",
+        "notices",
+        "draft",
+        {
+            "dish": _slot(
+                "text", choice(("banana bread", "lasagna", "apple crumble", "focaccia")), "the dish", "what"
+            ),
+            "minutes": _slot(
+                "count", integer(20, 75, 5), "how long it bakes", "how long", "minutes", "how many minutes", "time"
+            ),
+        },
+        (
+            "Write a recipe-card line for {dish}: bake [{minutes} minutes|for the usual time]. Give the exact time.",
+            "Label for the {dish}: oven for [{minutes} minutes|as long as my grandmother said]. Include the minutes.",
+            "Draft a note for whoever bakes the {dish}: [{minutes} minutes|the time on my card] in the oven. Say how "
+            "long.",
+            "Fridge note about the {dish}, which needs [{minutes} minutes|its normal time] of baking. State the time.",
+        ),
+        echo=("minutes",),
+    ),
+)
+
+INTENTS: tuple[Intent, ...] = _COMPUTE + _DRAFT + _PRACTICE
 FAMILIES = tuple(dict.fromkeys(intent.family for intent in INTENTS))
 
 
@@ -1371,6 +1563,8 @@ def build_pair(
 
 def split_templates(intent: Intent, split: str) -> tuple[int, ...]:
     """The template indices an intent contributes to ``split``; empty when the intent is not in it."""
+    if intent.family in PRACTICE_FAMILIES:
+        return tuple(range(len(intent.templates))) if split == TRAIN else ()
     if split == HELD_OUT:
         return tuple(range(len(intent.templates))) if intent.held_out else ()
     if intent.held_out:

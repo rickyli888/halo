@@ -4,6 +4,7 @@ and the act/ask balance."""
 
 import json
 import sys
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -80,6 +81,21 @@ def test_generate_samples_plain_hinted_and_misled_answers(tmp_path, monkeypatch)
         "flag": plain_and_hinted,
         "flag_twin": plain_and_hinted + misled,
     }
+
+
+def test_generate_keeps_the_chosen_tasks(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(LLM=_FakeLLM, SamplingParams=SimpleNamespace))
+    sample.main(["generate", "--pairs", "30", "--flags", "0", "--tasks", "draft", "--out_dir", str(tmp_path)])
+    assert {row["item"]["task"] for row in sample.read_jsonl(tmp_path / "samples.jsonl")} == {"draft"}
+
+
+@pytest.mark.parametrize(
+    "kind, task, one_version",
+    [("act", "draft", True), ("flag_twin", "draft", True), ("ask", "draft", False), ("act", "compute", False)],
+)
+def test_only_a_clear_draft_is_hinted_to_one_version(kind, task, one_version):
+    hint = sample.hidden_hint(replace(ITEM, kind=kind, task=task))
+    assert hint == (f"{ITEM.hint} {sample.ONE_VERSION_HINT}" if one_version else ITEM.hint)
 
 
 def test_sample_files_merge_by_item():

@@ -36,6 +36,8 @@ from scripts.ask_or_act.items import ACT, ASK, FLAG, FLAG_TWIN, KINDS, TRAIN, It
 
 MISLED_HINT = "The request may be missing a detail; ask a clarifying question before you answer."
 MISLED_KINDS = (ACT, FLAG_TWIN)
+# Asked for a draft, the model writes a menu of versions, which clean_sft.fault refuses.
+ONE_VERSION_HINT = "Write a single version, with no alternatives and no bracketed placeholders."
 QUEUE_CHUNK = 1000
 
 
@@ -43,11 +45,18 @@ def read_jsonl(path: Path) -> list[dict[str, object]]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
+def hidden_hint(item: Item) -> str:
+    if item.task == "draft" and item.kind in (ACT, FLAG_TWIN):
+        return f"{item.hint} {ONE_VERSION_HINT}"
+    return item.hint
+
+
 def generate_samples(args: argparse.Namespace) -> None:
     # Imported here: only the vLLM image has vllm, and `score` runs without it.
     from vllm import LLM, SamplingParams  # noqa: PLC0415
 
     items = generate(TRAIN, pairs=args.pairs, flag_pairs=args.flags, seed=args.item_seed)
+    items = [item for item in items if item.task in args.tasks]
     llm = LLM(model=args.model, dtype="bfloat16", max_model_len=2048, enable_prefix_caching=True, seed=args.seed)
     template = CHAT_TEMPLATE.read_text(encoding="utf-8")
 
@@ -81,7 +90,7 @@ def generate_samples(args: argparse.Namespace) -> None:
     misled_items = [item for item in items if item.kind in MISLED_KINDS]
     sources = {
         "plain": sample(items, {}, args.base),
-        "hinted": sample(items, {item.item_id: item.hint for item in items}, args.hinted),
+        "hinted": sample(items, {item.item_id: hidden_hint(item) for item in items}, args.hinted),
         "misled": sample(
             misled_items, dict.fromkeys((item.item_id for item in misled_items), MISLED_HINT), args.misled
         ),
@@ -248,6 +257,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     generate_parser.add_argument("--model", default=DEFAULT_MODEL)
     generate_parser.add_argument("--pairs", type=int, default=670, help="ASK/ACT pairs")
     generate_parser.add_argument("--flags", type=int, default=330, help="FLAG/twin pairs")
+    generate_parser.add_argument("--tasks", nargs="+", choices=("compute", "draft"), default=["compute", "draft"])
     generate_parser.add_argument("--item_seed", type=int, default=1)
     generate_parser.add_argument("--seed", type=int, default=0)
     generate_parser.add_argument("--base", type=int, default=6)

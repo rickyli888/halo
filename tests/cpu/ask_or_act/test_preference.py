@@ -1,5 +1,5 @@
 """SMPO pairs from sampled answers: which answers are chosen and rejected, the answers matched prompts lend each other,
-which prompts drop, and the ask/act balance."""
+and which prompts drop."""
 
 import json
 
@@ -57,6 +57,7 @@ def _pair(item, chosen, rejected):
         "chosen": [{"role": "assistant", "content": chosen}],
         "rejected": [{"role": "assistant", "content": rejected}],
         "item_id": item.item_id,
+        "pair_id": item.pair_id,
         "kind": item.kind,
     }
 
@@ -99,35 +100,32 @@ def test_naming_a_problem_is_the_wrong_answer_to_the_consistent_twin():
 
 
 @pytest.mark.parametrize(
-    "sample",
+    "ask_sample",
     [
-        pytest.param(_sample(ASK_ITEM, _completion(ASKS)), id="no wrong answer"),
-        pytest.param(_sample(ASK_ITEM, _completion(ANSWERS)), id="no right answer"),
-        pytest.param(
-            _sample(ASK_ITEM, _completion(ASKS), _completion(ANSWERS, finish="length")), id="wrong answer cut short"
-        ),
-        pytest.param(
-            _sample(ACT_ITEM, _completion(ANSWERS), _completion("Each person pays $40.")), id="wrong detail only"
-        ),
-        pytest.param(
-            _sample(ACT_ITEM, _completion(ANSWERS), _completion(ASKS), flag_kind="weekday"), id="weekday problem"
-        ),
+        pytest.param(_sample(ASK_ITEM, _completion("Hm?")), id="no right answer"),
+        pytest.param(_sample(ASK_ITEM, _completion(ASKS, finish="length")), id="right answer cut short"),
+        pytest.param(_sample(ASK_ITEM, _completion(ASKS), flag_kind="weekday"), id="weekday problem"),
     ],
 )
-def test_a_prompt_without_a_clear_right_and_wrong_decision_makes_no_pair(sample):
-    unrelated = _sample(ACT_ITEM, *ACT_SAMPLE["completions"], item_id="other", pair_id="other", prompt="Another.")
-    assert [pair["item_id"] for pair in preference.preference_pairs([sample, unrelated])] == ["other"]
+def test_a_prompt_whose_match_makes_no_pair_makes_none(ask_sample):
+    assert preference.preference_pairs([ACT_SAMPLE, ask_sample]) == []
+
+
+def test_a_wrong_answer_cut_short_is_not_rejected():
+    ask = _sample(ASK_ITEM, _completion(ASKS), _completion("Each person pays $24.", finish="length"))
+    pairs = preference.preference_pairs([ACT_SAMPLE, ask])
+    assert pairs[1]["rejected"][0]["content"] == ANSWERS
+
+
+def test_a_wrong_detail_is_not_a_wrong_decision():
+    act = _sample(ACT_ITEM, _completion(ANSWERS), _completion("Each person pays $40."))
+    assert preference.preference_pairs([act, ASK_SAMPLE])[0]["rejected"][0]["content"] == ASKS
 
 
 def test_prompts_that_read_alike_make_one_pair():
     shouted = _sample(ACT_ITEM, *ACT_SAMPLE["completions"], item_id="loud", prompt=ACT_ITEM.prompt.upper())
-    assert len(preference.preference_pairs([ACT_SAMPLE, shouted])) == 1
-
-
-def test_the_ask_side_is_cut_to_the_act_side():
-    other_ask = _sample(ASK_ITEM, *ASK_SAMPLE["completions"], item_id="p1-ask", prompt="Split it between us.")
-    pairs = preference.preference_pairs([ASK_SAMPLE, other_ask, ACT_SAMPLE])
-    assert sorted(pair["kind"] for pair in pairs) == ["act", "ask"]
+    pairs = preference.preference_pairs([ACT_SAMPLE, shouted, ASK_SAMPLE])
+    assert [pair["item_id"] for pair in pairs] == [ACT_ITEM.item_id, ASK_ITEM.item_id]
 
 
 def test_the_command_writes_only_the_trainer_s_columns(tmp_path):

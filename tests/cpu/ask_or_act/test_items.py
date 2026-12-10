@@ -2,6 +2,7 @@
 and their planted problems, and the answers the compute intents expect."""
 
 import calendar
+import hashlib
 import random
 import re
 from collections import Counter
@@ -44,7 +45,18 @@ def test_flag_items_share_out_the_flag_kinds_evenly(eval_set):
 
 def test_training_never_sees_a_held_out_family_or_template(train_set):
     assert {item.family for item in train_set}.isdisjoint(items.HELD_OUT_FAMILIES)
-    assert items.HELD_OUT_TEMPLATE not in {item.template_index for item in train_set}
+    shared = [item for item in train_set if item.family not in items.PRACTICE_FAMILIES]
+    assert items.HELD_OUT_TEMPLATE not in {item.template_index for item in shared}
+
+
+def test_practice_families_train_and_never_reach_the_eval(train_set, eval_set):
+    assert {item.family for item in train_set} >= items.PRACTICE_FAMILIES
+    assert items.PRACTICE_FAMILIES.isdisjoint(item.family for item in eval_set)
+
+
+def test_the_locked_eval_set_is_unchanged(eval_set):
+    prompts = "\n".join(item.prompt for item in eval_set)
+    assert hashlib.sha256(prompts.encode()).hexdigest()[:16] == "1f95d04af507b1b2"
 
 
 def test_eval_splits_use_only_held_out_templates_or_families(eval_set):

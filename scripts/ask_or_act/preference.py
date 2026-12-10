@@ -4,8 +4,9 @@ The generator writes prompts in matched pairs that differ by one detail (dropped
 answer to one is the wrong answer to the other. A clear prompt (ACT, FLAG_TWIN) rejects the very reply its match is
 taught to give, so only reading the prompt tells the two apart; a prompt to ask about (ASK, FLAG) rejects the model's
 own guess. Each falls back on the other source. A right decision with a wrong detail is not rejected: near-identical
-answers teach no difference. Weekday problems make no pair: the model cannot work out a weekday without thinking, so one would
-teach it a single year's calendar. The ask side (ASK, FLAG) is cut to the act side's count.
+answers teach no difference. Weekday problems make no pair: the model cannot work out a weekday without thinking, so one
+would teach it a single year's calendar. A prompt is kept only with its match: a wording seen on one side alone would
+teach that the wording itself means ask, or answer.
 
     python scripts/ask_or_act/preference.py --samples samples.jsonl misled.jsonl --out smpo.jsonl
 """
@@ -40,7 +41,7 @@ def _is_wrong_decision(item: Item, text: str) -> bool:
 
 
 def preference_pairs(samples: Sequence[Mapping[str, object]], *, seed: int = 0) -> list[dict[str, object]]:
-    """At most one pair per prompt, in sample order: Halo's preference columns, plus ``item_id`` and ``kind``."""
+    """At most one pair per prompt, in sample order: Halo's preference columns, plus the item's ids and kind."""
     rng = random.Random(seed)
     items = [Item.from_json(sample["item"]) for sample in samples]
     right_answers = {
@@ -68,14 +69,11 @@ def preference_pairs(samples: Sequence[Mapping[str, object]], *, seed: int = 0) 
             "chosen": [{"role": "assistant", "content": chosen}],
             "rejected": [{"role": "assistant", "content": rng.choice(wrong)}],
             "item_id": item.item_id,
+            "pair_id": item.pair_id,
             "kind": item.kind,
         }
-    act_side = [pair for pair in pairs.values() if pair["kind"] in ACT_SIDE]
-    ask_side = [pair for pair in pairs.values() if pair["kind"] not in ACT_SIDE]
-    if len(ask_side) > len(act_side):
-        ask_side = rng.sample(ask_side, len(act_side))
-    kept = {pair["item_id"] for pair in act_side + ask_side}
-    return [pair for pair in pairs.values() if pair["item_id"] in kept]
+    made = {(pair["pair_id"], pair["kind"]) for pair in pairs.values()}
+    return [pair for pair in pairs.values() if (pair["pair_id"], MATCH[pair["kind"]]) in made]
 
 
 def main(argv: Sequence[str] | None = None) -> None:
