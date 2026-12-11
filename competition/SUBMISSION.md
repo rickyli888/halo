@@ -15,9 +15,9 @@ update this file in the same commit as the manifest, and state no number here th
 
 ## What changed and why
 
-Gemma 4 26B-A4B often guesses when a request leaves out a detail it needs, and does not notice when a request is
-impossible. A LoRA adapter on its attention, trained with Halo's SMPO, makes it ask one short question in the first
-case, say what is wrong in the second, and otherwise just answer.
+Gemma 4 26B-A4B often guesses when a request leaves out a detail it needs, and often does not notice when a
+request is impossible. A LoRA adapter on its attention, trained with Halo's SMPO, makes it ask one short question in
+the first case, say what is wrong in the second, and otherwise just answer.
 
 We apply matched-pair preference training, an idea from IOPO (arXiv 2411.06208), to ask-or-answer decisions. Prompts
 come in pairs that differ by one detail, dropped or made impossible, so the right decision on one is the wrong decision
