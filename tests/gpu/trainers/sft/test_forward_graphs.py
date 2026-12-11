@@ -106,14 +106,22 @@ def run(ctx) -> dict:
     checks["one_signature_captured"] = len(graphs._pairs) == 1
 
     shifted = [_batch(30, 2, 128, offset=7)]
-    checks["new_positions_recapture_and_match_eager"] = _same(_window(graphed, shifted), _window(eager, shifted))
-    checks["new_positions_replace_the_pair"] = len(graphs._pairs) == 1
+    checks["new_positions_match_eager"] = _same(_window(graphed, shifted), _window(eager, shifted))
+    checks["new_positions_drop_the_pair"] = not graphs._pairs
+    checks["repeated_positions_match_eager"] = _same(_window(graphed, shifted), _window(eager, shifted))
+    checks["repeated_positions_captured"] = len(graphs._pairs) == 1
+
+    for seed, offset in ((40, 1), (41, 2), (42, 3)):
+        _window(graphed, [_batch(seed, 2, 192, offset=offset)])
+    for seed, seq in ((50, 32), (51, 64), (52, 96)):
+        _window(graphed, [_batch(seed, 2, seq)])
+    checks["batches_that_never_repeat_stay_eager"] = len(graphs._pairs) == 1
 
     padded = _batch(31, 2, 128)
     padded["attention_mask"][:, 100:] = 0
     checks["padded_mask_matches_eager"] = _same(_window(graphed, [padded]), _window(eager, [padded]))
 
-    second = [_batch(20, 1, 256)]
+    second = [_batch(20, 1, 256), _batch(21, 1, 256)]
     checks["second_shape_matches_eager"] = _same(_window(graphed, second), _window(eager, second))
     checks["cache_holds_two_signatures"] = len(graphs._pairs) == 2
     metrics["signatures_cached"] = len(graphs._pairs)
@@ -127,7 +135,7 @@ def run(ctx) -> dict:
 
     eager_sync, graphed_sync, sync_graphs = _twins(host_sync=True)
     checks["uncapturable_backbone_falls_back_to_eager"] = _same(
-        _window(graphed_sync, windows[0]), _window(eager_sync, windows[0])
+        _window(graphed_sync, windows[0] * 2), _window(eager_sync, windows[0] * 2)
     )
     checks["uncapturable_signature_remembered"] = len(sync_graphs._failed) == 1 and not sync_graphs._pairs
     return {"checks": checks, "metrics": metrics}

@@ -180,7 +180,7 @@ class _ShortConvolution(torch.autograd.Function):
         grid, sizes, options = _launch(x, taps, dynamic)
         out = torch.empty_like(x)
         _forward_kernel[grid](x, taps, *saved, out, *sizes, *flags, **options)
-        ctx.save_for_backward(x, taps, *saved)
+        ctx.save_for_backward(x if dynamic is not None else None, taps, *saved)
         ctx.flags, ctx.has_dynamic = flags, dynamic is not None
         return out
 
@@ -188,11 +188,14 @@ class _ShortConvolution(torch.autograd.Function):
     @once_differentiable
     def backward(ctx, grad_out):
         x, taps, dynamic, mask, positions = ctx.saved_tensors
+        grad_out = grad_out.contiguous()
+        # Static taps' backward never reads the input; any valid pointer of its dtype stands in for it.
+        x = x if ctx.has_dynamic else grad_out
         dx = torch.empty_like(x)
         ddynamic = torch.empty_like(dynamic)
         grid, sizes, options = _launch(x, taps, dynamic if ctx.has_dynamic else None)
         _backward_kernel[grid](
-            x, taps, dynamic, mask, positions, grad_out.contiguous(), dx, ddynamic, *sizes, *ctx.flags, **options
+            x, taps, dynamic, mask, positions, grad_out, dx, ddynamic, *sizes, *ctx.flags, **options
         )
         return dx, None, ddynamic if ctx.has_dynamic else None, None, None, None
 
