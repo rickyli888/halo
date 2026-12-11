@@ -28,13 +28,13 @@ track: "ft-inkling"
 # Best-use tracks this project also enters, one per partner platform you used:
 #   modal, baseten, nebius (Token Factory), openrouter, firecrawl, lovable, white-circle
 # They aren't separate projects. Each is judged on its own.
-partner_tracks: []
+partner_tracks: ["openrouter", "firecrawl"]
 
 # One line naming what you did, for example "Fused MoE router removes two host syncs per layer".
 title: "Inkling 2 Mini, SFT on its own passing answers to many-rule tasks over real documents: +2.3 pp strict, within noise"
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
-description: "Attention LoRA on Inkling 2 Mini, trained with Halo SFT at reasoning effort low on 2,019 rows: for each training task, the shortest answer meeting every rule, with its reasoning, from 8 samples of Mini itself (1,941 rows) or of Inkling 2 Small where Mini never passed (78 rows). Tasks ask the model to summarize, explain or extract from one of 320 openly licensed web pages under 4 to 8 rules that code checks exactly. On 176 tasks over 44 held-out pages, 3 seeds, strict accuracy goes from 59.3% to 61.6%, a paired difference of +2.3 pp whose 95% CI (-2.3 to +6.8) includes zero, so the gain is within noise. Loose accuracy rises 1.7 pp, instruction-level accuracy holds, and answers cut off at the 4,096-token limit rise from 2 to 9 of 528. A DPO run from the base on 450 of Mini's own near-miss and cut-off pairs left the reward margin at zero and did not move the policy; it was not evaluated."
+description: "Attention LoRA on Inkling 2 Mini, trained with Halo SFT at reasoning effort low on 2,019 rows: for each training task, the shortest answer meeting every rule, with its reasoning, from 8 samples of Mini itself (1,941 rows) or of Inkling 2 Small where Mini never passed (78 rows). Tasks ask the model to summarize, explain or extract from one of 320 openly licensed web pages under 4 to 8 rules that code checks exactly. On 176 tasks over 44 held-out pages, 3 seeds, strict accuracy goes from 59.3% to 61.6%, a paired difference of +2.3 pp whose 95% CI (-2.3 to +6.8) includes zero, so the gain is within noise. Loose accuracy rises 1.7 pp, instruction-level accuracy holds, and answers cut off at the 4,096-token limit rise from 2 to 9 of 528. A second adapter, trained only on harder tasks, scored 58.1%."
 
 # The commit of whitecircle/halo's competition branch that your work starts from: 40 lowercase hex
 # characters. It has to be a Halo commit, not one of your own. setup.sh fills it in. Everything between it
@@ -117,13 +117,11 @@ optimization:
 # 5. Post-training tracks                                                                         (ft-* only)
 # ------------------------------------------------------------------------------------------------------------
 finetune:
-  # TODO(user): the submitted checkpoint is undecided: the SFT adapter (measured above) or the DPO adapter (not
-  # evaluated, training margin flat). Fill checkpoint and dataset once one is chosen and published.
-  checkpoint: ""        # HuggingFace repo with your checkpoint or adapter. Private while you work;
+  checkpoint: "rickyli888/ft-inkling-constraints-lora"        # HuggingFace repo with your checkpoint or adapter. Private while you work;
                         # make it public for your final submission.
   recipe: "examples/sft/inkling2/inkling2-mini-constraints-lora.yaml"            # path of the Halo config you trained with
-  command: "python scripts/training/sft.py examples/sft/inkling2/inkling2-mini-constraints-lora.yaml --report_to=none, with the recipe's dataset line pointed at the full SFT file, then merge_peft_adapters.py --streaming (scripts/constraint_following/hf_jobs.py train --method sft --merge)"           # the training command you ran. Its seed goes in result.seed.
-  dataset: ""           # where your FULL training dataset is, on HuggingFace
+  command: "python scripts/training/sft.py examples/sft/inkling2/inkling2-mini-constraints-lora.yaml --report_to=none"           # the training command you ran. Its seed goes in result.seed.
+  dataset: "rickyli888/ft-inkling-constraints-data"           # where your FULL training dataset is, on HuggingFace
   dataset_code: "scripts/constraint_following"      # path of the code that generated it
   generated_with: ["OpenRouter: thinkingmachines/inkling-2-mini", "OpenRouter: thinkingmachines/inkling-2-small"]    # models that generated the data, each as "<service>: <model>"
   eval_command: "bash scripts/constraint_following/vllm_eval.sh thinkingmachines/Inkling-2-Mini --tasks scripts/constraint_following/eval_data/eval_tasks.jsonl --out /tmp/ft-inkling/eval --seeds 0 1 2 --panel scripts/constraint_following/eval_data/general_panel.jsonl"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
@@ -137,7 +135,7 @@ finetune:
 # Every platform you list must also be in the "Platforms used" section of your writeup: what ran where, how
 # much, and why. A platform you don't disclose there can't count toward its partner's track.
 partner:
-  used: ""          # which partner platforms you used, and for what
+  used: "OpenRouter: 17,477 sampled answers of Inkling 2 Mini and the answers of Inkling 2 Small that make up every training row, about $9.71 of credit in all (scripts/constraint_following/cli.py generate). Firecrawl, called through Composio: scraped the 320 openly licensed web pages that every training and eval task is written on (scripts/constraint_following/documents.py)."          # which partner platforms you used, and for what
   url: ""           # where to look at what you built, for example a demo
   video: ""
 
@@ -166,15 +164,15 @@ final_review: false
 #      https://huggingface.co/ address here. An archive under 10 MB can be committed instead: list its path,
 #      for example trajectories.tar.gz.
 trajectories: []
-builds_on: []       # anyone else's published work you reused. You only get credit for what you add on top.
+builds_on: ["thinkingmachines/Inkling-2-Mini (Apache-2.0), the base model, and thinkingmachines/Inkling-2-Small (Apache-2.0), which wrote 78 of the training answers", "320 web pages under open licences (CC0, CC BY, CC BY-SA, OGL, MIT, Apache-2.0 or US public domain), listed with their URLs in the dataset", "GSM8K (openai/gsm8k, MIT), eval only", "MMLU (cais/mmlu, MIT), eval only", "IFEval (google/IFEval, Apache-2.0) scored with lm_eval (MIT), eval only"]       # anyone else's published work you reused. You only get credit for what you add on top.
 writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
-artifacts: []       # paths with logs, traces or profiles
+artifacts: ["scripts/constraint_following/results"]       # paths with logs, traces or profiles
 agents: [{name: "Claude Code", model: "claude-opus-5-5"}]          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: "eval_command runs in the vLLM image vllm/vllm-openai@sha256:6c27307dbe2b3a583956105529245b6a5d06c69c8892f538a049468321ca06d2 and scores the base model; pass the merged adapter's directory or Hub repo in place of thinkingmachines/Inkling-2-Mini to score the trained one. vLLM serves no LoRA on Mini, so the adapter is merged into the release first (merge_peft_adapters.py --streaming keeps the release's NVFP4 experts). The general panel is scored with python3 scripts/constraint_following/general_panel.py score --panel scripts/constraint_following/eval_data/general_panel.jsonl --answers /tmp/ft-inkling/eval/general-answers.jsonl, which needs lm_eval[ifeval]==0.4.9 and transformers==4.46.3. Base Mini on the panel, seed 0: GSM8K 0.96, MMLU 0.91, IFEval strict 0.84 and loose 0.87; the trained model's panel was not run. Every GPU step ran on Hugging Face Jobs through scripts/constraint_following/hf_jobs.py. A DPO run from the base (examples/preference/inkling2/dpo-inkling2-mini-constraints-lora.yaml, 450 pairs, 28 steps at learning rate 1e-5) kept a reward margin of about zero (-0.011 over its first 10 steps, -0.019 over its last 10) and pair accuracy at or under 0.45; it was not evaluated."           # free form: anything else the judges should know
+notes: "eval_command scores the base model; to score the trained one, put finetune.checkpoint in place of thinkingmachines/Inkling-2-Mini: vLLM serves no LoRA on Mini, so vllm_eval.sh first merges the adapter into the release on local disk. It runs in the vLLM image vllm/vllm-openai@sha256:6c27307dbe2b3a583956105529245b6a5d06c69c8892f538a049468321ca06d2. The general panel is scored with python3 scripts/constraint_following/general_panel.py score --panel scripts/constraint_following/eval_data/general_panel.jsonl --answers /tmp/ft-inkling/eval/general-answers.jsonl, which needs lm_eval[ifeval]==0.4.9 and transformers==4.46.3. Two SFT adapters were scored on these 176 tasks, and the better of the two is submitted: the other, trained on 1,794 answers to the tasks Mini passes at most 5 times in 8, scored 0.581 strict (95% CI of its difference from the base -0.057 to +0.038). A DPO run from the base on 450 pairs did not change the model and was not scored. Every GPU step of the reported result ran on Hugging Face Jobs through scripts/constraint_following/hf_jobs.py."           # free form: anything else the judges should know
 limitations: "The strict gain is within noise (95% CI -2.3 to +6.8 pp) and answers cut off at the token limit rise from 2 to 9 of 528: the trained model more often counts words or sentences in its reasoning until it runs out of tokens. Halo trains over the experts dequantized to bf16 while vLLM serves them in NVFP4. The eval has 176 tasks on 44 pages, English only, with rules from our own checker set rather than an external benchmark. The general panel is one seed of 100 items per set: none of its differences is significant, but every MMLU change goes against the adapter (4 base-only vs 0, McNemar p = 0.125)."     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.

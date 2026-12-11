@@ -1,0 +1,442 @@
+{
+  "eval_config": {
+    "tasks": 176,
+    "pages": 44,
+    "sources": 13,
+    "rule_kinds": 26,
+    "seeds": 3,
+    "reasoning_effort": "low",
+    "temperature": 1,
+    "max_new_tokens": 4096,
+    "engine": "vLLM 0.35.0",
+    "gpu": "one H200"
+  },
+  "summary": {
+    "strict": {
+      "base": 59.3,
+      "sft": 61.6,
+      "delta_pts": 2.3,
+      "ci_pts": [
+        -2.3,
+        6.8
+      ]
+    },
+    "loose": {
+      "base": 66.5,
+      "sft": 68.2,
+      "delta_pts": 1.7,
+      "ci_pts": [
+        -2.5,
+        6.1
+      ]
+    },
+    "instruction_strict": {
+      "base": 91.0,
+      "sft": 90.6,
+      "delta_pts": -0.4,
+      "ci_pts": [
+        -2.1,
+        1.1
+      ]
+    },
+    "per_seed_strict": {
+      "base": [
+        59.7,
+        59.1,
+        59.1
+      ],
+      "sft": [
+        64.8,
+        60.2,
+        59.7
+      ]
+    },
+    "blank": {
+      "base": {
+        "total": 2,
+        "per_seed": [
+          0,
+          0,
+          2
+        ]
+      },
+      "sft": {
+        "total": 9,
+        "per_seed": [
+          3,
+          5,
+          1
+        ]
+      }
+    },
+    "pairs": {
+      "total": 528,
+      "wins": 81,
+      "losses": 69
+    },
+    "blank_reasoning_chars": {
+      "min": 10993,
+      "max": 16276
+    },
+    "panel": [
+      {
+        "name": "GSM8K",
+        "n": 100,
+        "base": 96.0,
+        "sft": 96.0,
+        "base_only": 0,
+        "sft_only": 0,
+        "p": 1.0
+      },
+      {
+        "name": "MMLU",
+        "n": 100,
+        "base": 91.0,
+        "sft": 87.0,
+        "base_only": 4,
+        "sft_only": 0,
+        "p": 0.125
+      },
+      {
+        "name": "IFEval strict",
+        "n": 100,
+        "base": 84.0,
+        "sft": 81.0
+      },
+      {
+        "name": "IFEval loose",
+        "n": 100,
+        "base": 86.0,
+        "sft": 85.0
+      }
+    ],
+    "dpo": {
+      "pairs": 450,
+      "steps": 28,
+      "margin_first10": -0.011,
+      "margin_last10": -0.019,
+      "accuracy_first10": 0.36,
+      "accuracy_last10": 0.45
+    },
+    "training": {
+      "rows": 2019,
+      "samples": 8,
+      "rows_from_easy": 916,
+      "easy_threshold": 6
+    }
+  },
+  "by_kind": [
+    {
+      "kind": "uppercase",
+      "n": 102,
+      "base": {
+        "passed": 62,
+        "pct": 60.8
+      },
+      "sft": {
+        "passed": 69,
+        "pct": 67.6
+      }
+    },
+    {
+      "kind": "exclude_keywords",
+      "n": 126,
+      "base": {
+        "passed": 116,
+        "pct": 92.1
+      },
+      "sft": {
+        "passed": 123,
+        "pct": 97.6
+      }
+    },
+    {
+      "kind": "word_count",
+      "n": 165,
+      "base": {
+        "passed": 132,
+        "pct": 80.0
+      },
+      "sft": {
+        "passed": 140,
+        "pct": 84.8
+      }
+    },
+    {
+      "kind": "bold_highlights",
+      "n": 150,
+      "base": {
+        "passed": 135,
+        "pct": 90.0
+      },
+      "sft": {
+        "passed": 140,
+        "pct": 93.3
+      }
+    },
+    {
+      "kind": "numbered_list",
+      "n": 72,
+      "base": {
+        "passed": 67,
+        "pct": 93.1
+      },
+      "sft": {
+        "passed": 69,
+        "pct": 95.8
+      }
+    },
+    {
+      "kind": "no_first_person",
+      "n": 174,
+      "base": {
+        "passed": 163,
+        "pct": 93.7
+      },
+      "sft": {
+        "passed": 165,
+        "pct": 94.8
+      }
+    },
+    {
+      "kind": "json_object",
+      "n": 30,
+      "base": {
+        "passed": 30,
+        "pct": 100.0
+      },
+      "sft": {
+        "passed": 30,
+        "pct": 100.0
+      }
+    },
+    {
+      "kind": "keyword_order",
+      "n": 144,
+      "base": {
+        "passed": 132,
+        "pct": 91.7
+      },
+      "sft": {
+        "passed": 132,
+        "pct": 91.7
+      }
+    },
+    {
+      "kind": "postscript",
+      "n": 84,
+      "base": {
+        "passed": 84,
+        "pct": 100.0
+      },
+      "sft": {
+        "passed": 84,
+        "pct": 100.0
+      }
+    },
+    {
+      "kind": "response_language",
+      "n": 48,
+      "base": {
+        "passed": 48,
+        "pct": 100.0
+      },
+      "sft": {
+        "passed": 48,
+        "pct": 100.0
+      }
+    },
+    {
+      "kind": "title",
+      "n": 126,
+      "base": {
+        "passed": 125,
+        "pct": 99.2
+      },
+      "sft": {
+        "passed": 125,
+        "pct": 99.2
+      }
+    },
+    {
+      "kind": "wrap_in_quotes",
+      "n": 63,
+      "base": {
+        "passed": 63,
+        "pct": 100.0
+      },
+      "sft": {
+        "passed": 63,
+        "pct": 100.0
+      }
+    },
+    {
+      "kind": "sentence_count",
+      "n": 174,
+      "base": {
+        "passed": 144,
+        "pct": 82.8
+      },
+      "sft": {
+        "passed": 143,
+        "pct": 82.2
+      }
+    },
+    {
+      "kind": "keyword_frequency",
+      "n": 138,
+      "base": {
+        "passed": 115,
+        "pct": 83.3
+      },
+      "sft": {
+        "passed": 114,
+        "pct": 82.6
+      }
+    },
+    {
+      "kind": "lowercase",
+      "n": 87,
+      "base": {
+        "passed": 69,
+        "pct": 79.3
+      },
+      "sft": {
+        "passed": 68,
+        "pct": 78.2
+      }
+    },
+    {
+      "kind": "start_phrase",
+      "n": 84,
+      "base": {
+        "passed": 80,
+        "pct": 95.2
+      },
+      "sft": {
+        "passed": 79,
+        "pct": 94.0
+      }
+    },
+    {
+      "kind": "named_sections",
+      "n": 132,
+      "base": {
+        "passed": 125,
+        "pct": 94.7
+      },
+      "sft": {
+        "passed": 123,
+        "pct": 93.2
+      }
+    },
+    {
+      "kind": "quote_from_document",
+      "n": 126,
+      "base": {
+        "passed": 119,
+        "pct": 94.4
+      },
+      "sft": {
+        "passed": 117,
+        "pct": 92.9
+      }
+    },
+    {
+      "kind": "max_sentence_length",
+      "n": 162,
+      "base": {
+        "passed": 139,
+        "pct": 85.8
+      },
+      "sft": {
+        "passed": 136,
+        "pct": 84.0
+      }
+    },
+    {
+      "kind": "end_phrase",
+      "n": 81,
+      "base": {
+        "passed": 79,
+        "pct": 97.5
+      },
+      "sft": {
+        "passed": 77,
+        "pct": 95.1
+      }
+    },
+    {
+      "kind": "paragraph_count",
+      "n": 78,
+      "base": {
+        "passed": 75,
+        "pct": 96.2
+      },
+      "sft": {
+        "passed": 73,
+        "pct": 93.6
+      }
+    },
+    {
+      "kind": "bullet_list",
+      "n": 132,
+      "base": {
+        "passed": 123,
+        "pct": 93.2
+      },
+      "sft": {
+        "passed": 119,
+        "pct": 90.2
+      }
+    },
+    {
+      "kind": "markdown_table",
+      "n": 171,
+      "base": {
+        "passed": 146,
+        "pct": 85.4
+      },
+      "sft": {
+        "passed": 140,
+        "pct": 81.9
+      }
+    },
+    {
+      "kind": "no_digits",
+      "n": 171,
+      "base": {
+        "passed": 164,
+        "pct": 95.9
+      },
+      "sft": {
+        "passed": 158,
+        "pct": 92.4
+      }
+    },
+    {
+      "kind": "no_commas",
+      "n": 126,
+      "base": {
+        "passed": 123,
+        "pct": 97.6
+      },
+      "sft": {
+        "passed": 116,
+        "pct": 92.1
+      }
+    },
+    {
+      "kind": "include_keywords",
+      "n": 177,
+      "base": {
+        "passed": 169,
+        "pct": 95.5
+      },
+      "sft": {
+        "passed": 155,
+        "pct": 87.6
+      }
+    }
+  ]
+}

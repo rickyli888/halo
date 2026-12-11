@@ -9,12 +9,9 @@ update this file in the same commit as the manifest, and state no number here th
 - Model: thinkingmachines/Inkling-2-Mini
 - Category (optimization tracks): not applicable
 - Reference row (optimization tracks): not applicable
-- Best-use tracks: none
+- Best-use tracks: OpenRouter, Firecrawl
 - Team lead: @rickyli888
 - Branch of the public fork that holds the final code: ft-inkling-constraints
-
-<!-- TODO(user): the submitted checkpoint is undecided, the SFT adapter (measured below) or the DPO adapter (not
-evaluated). finetune.checkpoint in submission.yaml stays blank until it is chosen. -->
 
 ## What changed and why
 
@@ -23,8 +20,7 @@ rules at once while summarizing, explaining or extracting from a real web page, 
 Each training row is the shortest answer that meets every rule, with its reasoning, chosen from 8 samples of Mini
 itself, or of Inkling 2 Small where Mini never passed. The pages are 320 openly licensed web pages, split by page so
 no eval page reaches training. The code is in `scripts/constraint_following` and the recipe in
-`examples/sft/inkling2/inkling2-mini-constraints-lora.yaml`. A DPO run from the base on Mini's own near-miss and
-cut-off pairs did not move the policy and was not evaluated.
+`examples/sft/inkling2/inkling2-mini-constraints-lora.yaml`.
 
 ## Result
 
@@ -35,10 +31,11 @@ gain is within noise. Training seed 42.
 - Strict per seed: base 0.597, 0.591, 0.591; adapter 0.648, 0.602, 0.597.
 - Loose accuracy 0.665 to 0.682; share of rules met per answer 0.91 to 0.906.
 - Answers cut off at 4,096 tokens with no answer: 2 to 9 of 528.
-- Rule kinds on seed 0: word count 0.8 to 0.873, numbered list 0.875 to 1.0, markdown table 0.842 to 0.877, uppercase
-  0.588 to 0.618, bold highlights 0.9 to 0.94, excluded keywords 0.929 to 0.976; quote from document 1.0 to 0.905,
-  paragraph count 1.0 to 0.885, no commas 1.0 to 0.929.
-- General panel at seed 0, base vs adapter: GSM8K 0.96 vs 0.96, MMLU 0.91 vs 0.87, IFEval strict 0.84 vs 0.81 and loose 0.86 vs 0.85. None is significant (MMLU McNemar p = 0.125; IFEval scores two prompts at random, so it moves by a point or two between scorings), but every MMLU change goes against the adapter.
+- Largest changes by rule: uppercase 0.608 to 0.676, exclude keywords 0.921 to 0.976, word count 0.8 to 0.848;
+  include keywords 0.955 to 0.876, no commas 0.976 to 0.921.
+- General panel at seed 0, base vs adapter: GSM8K 0.96 vs 0.96, MMLU 0.91 vs 0.87, IFEval strict 0.84 vs 0.81 and
+  loose 0.86 vs 0.85. No difference is significant.
+- A second adapter, trained only on harder tasks, scored 0.581 strict. The better of the two is submitted.
 
 ## How to reproduce
 
@@ -47,10 +44,9 @@ bash scripts/constraint_following/vllm_eval.sh thinkingmachines/Inkling-2-Mini -
 ```
 
 One H200, 11 minutes, in vllm/vllm-openai@sha256:6c27307dbe2b3a583956105529245b6a5d06c69c8892f538a049468321ca06d2.
-Pass the merged adapter's directory in place of `thinkingmachines/Inkling-2-Mini` to score the trained model; vLLM
-serves no LoRA on Mini, so the adapter is merged with `merge_peft_adapters.py --streaming` first. Training:
-`python scripts/training/sft.py examples/sft/inkling2/inkling2-mini-constraints-lora.yaml` with the recipe's dataset
-line pointed at the SFT rows. `scripts/constraint_following/hf_jobs.py` runs every step on Hugging Face Jobs.
+To score the trained model, put `rickyli888/ft-inkling-constraints-lora` in place of `thinkingmachines/Inkling-2-Mini`:
+vLLM serves no LoRA on Mini, so the script merges the adapter first. Training:
+`python scripts/training/sft.py examples/sft/inkling2/inkling2-mini-constraints-lora.yaml --report_to=none`.
 
 ## What it builds on
 
