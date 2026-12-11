@@ -18,7 +18,6 @@ from halo.runtime.ranks import is_multi_rank_run
 
 logger = logging.getLogger(__name__)
 
-# Signatures kept at once: a run trains one shape per point, and a second leaves room for a ragged last batch.
 _MAX_CACHED = 2
 # Set on a model once installed on: every step asks again, and finding the backbone walks the whole module tree.
 _INSTALLED_ATTR = "_forward_graphs_installed"
@@ -96,14 +95,16 @@ def _without_full_mask(kwargs: dict[str, object]) -> dict[str, object]:
 class ForwardGraphs:
     """Runs a backbone's forward, and the backward from its hidden states into its trainable parameters, from a captured
     graph pair when the call can be captured, else eagerly. A pair specializes on its inputs' shapes and structural
-    values (positions, masks), compared on the device before each replay: a batch that differs recaptures, a signature
-    whose capture fails runs eagerly from then on, and an out-of-memory during a capture drops every cached pair."""
+    values (positions, masks), compared on the device before each replay. A batch no pair fits runs eagerly, and is
+    captured when the next such batch repeats it; a signature whose capture fails runs eagerly from then on, and an
+    out-of-memory during a capture drops every cached pair."""
 
     def __init__(self, backbone: nn.Module, forward: Callable[..., object]):
         self._backbone = backbone
         self._eager = forward
         self._pairs: OrderedDict[tuple, _GraphPair] = OrderedDict()
         self._failed: set[tuple] = set()
+        self._last_uncaptured: tuple[tuple, dict[str, torch.Tensor]] | None = None
 
     def __call__(self, *args: object, **kwargs: object) -> object:
         if args or not self._applies():
@@ -113,10 +114,12 @@ class ForwardGraphs:
         if key is None or key in self._failed:
             return self._eager(**kwargs)
         pair = self._pairs.get(key)
-        if pair is not None and not self._same_structure(pair, kwargs):
+        if pair is not None and not self._same_structure(pair.static_inputs, kwargs):
             del self._pairs[key]
             pair = None
         if pair is None:
+            if not self._repeats(key, kwargs):
+                return self._eager(**kwargs)
             pair = self._capture(key, kwargs)
             if pair is None:
                 return self._eager(**kwargs)
@@ -133,14 +136,25 @@ class ForwardGraphs:
             and not torch.cuda.is_current_stream_capturing()
         )
 
+    def _repeats(self, key: tuple, kwargs: Mapping[str, object]) -> bool:
+        """Whether the last call no pair fitted had this signature and structure. A capture costs several eager steps."""
+        last, self._last_uncaptured = (
+            self._last_uncaptured,
+            (
+                key,
+                {
+                    name: value.clone()
+                    for name, value in kwargs.items()
+                    if isinstance(value, torch.Tensor) and _is_structure(name, value)
+                },
+            ),
+        )
+        return last is not None and last[0] == key and self._same_structure(last[1], kwargs)
+
     @staticmethod
-    def _same_structure(pair: _GraphPair, kwargs: Mapping[str, object]) -> bool:
-        """One host read: whether every structural input equals the one the pair was captured on."""
-        same = [
-            (static == kwargs[name]).all()
-            for name, static in pair.static_inputs.items()
-            if _is_structure(name, static)
-        ]
+    def _same_structure(inputs: Mapping[str, torch.Tensor], kwargs: Mapping[str, object]) -> bool:
+        """One host read: whether every structural input among ``inputs`` equals ``kwargs``' own."""
+        same = [(value == kwargs[name]).all() for name, value in inputs.items() if _is_structure(name, value)]
         return not same or bool(torch.stack(same).all())
 
     def _replay(self, pair: _GraphPair, kwargs: Mapping[str, object]) -> object:
