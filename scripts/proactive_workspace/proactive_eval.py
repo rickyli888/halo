@@ -43,7 +43,7 @@ from scripts.proactive_workspace.harmony import (  # noqa: E402
 )
 from scripts.proactive_workspace.scenarios import LABELS, build_scenarios  # noqa: E402
 from scripts.proactive_workspace.stats import compare_runs  # noqa: E402
-from scripts.proactive_workspace.workspace import TOOL_NAMES, materialize  # noqa: E402
+from scripts.proactive_workspace.workspace import READ_TOOLS, TOOL_NAMES, materialize  # noqa: E402
 
 HARMONY_TEMPLATE = REPO_ROOT / "jinja-templates" / "gpt-oss" / "gpt-oss-harmony.jinja"
 STOP_TOKENS = ("<|return|>", "<|call|>")
@@ -380,6 +380,27 @@ def play(
             on_round(round_index)
 
 
+def rewind_to_decision(episode: Episode) -> Episode:
+    branch = Episode(episode.scenario, seed=episode.seed, max_turns=episode.max_turns)
+    for message in episode.messages[2:]:
+        if message["role"] != "assistant":
+            continue
+        calls = message.get("tool_calls")
+        if not calls or calls[0]["function"]["name"] not in READ_TOOLS:
+            break
+        function = calls[0]["function"]
+        branch.apply(
+            AssistantTurn(
+                analysis=message["content"],
+                tool_name=function["name"],
+                tool_args=json.loads(function["arguments"]),
+                final=None,
+                completion_tokens=0,
+            )
+        )
+    return branch
+
+
 def build_report(
     grades: Sequence[dict[str, Any]], seeds: Sequence[int], *, config: dict[str, Any], seconds: float
 ) -> dict[str, Any]:
@@ -434,6 +455,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--paired_with", type=Path, help="an earlier --out of the same items and seeds")
     parser.add_argument("--transcripts", action="store_true", help="also write each episode's messages as it finishes")
+    parser.add_argument(
+        "--branches",
+        type=int,
+        default=0,
+        help="also rewind each episode to its first decision and play it on this many times (offline-GRPO groups)",
+    )
     parser.add_argument(
         "--hint", action="store_true", help="append each scenario's gold hint to its request (rollouts)"
     )
@@ -501,6 +528,21 @@ def main(argv: Sequence[str] | None = None) -> None:
     report = build_report(
         [grade_episode(e) for e in episodes], seeds, config=config, seconds=time.perf_counter() - started
     )
+    if args.branches:
+        with args.out.with_suffix(".branches.jsonl").open("w") as handle:
+            for branch in range(1, args.branches + 1):
+                rewound = [rewind_to_decision(e) for e in episodes]
+                prompts = [len(e.messages) for e in rewound]
+                play(rewound, backend.step, sampling, seed=seeds[0] + branch)
+                for episode, prompt_messages in zip(rewound, prompts, strict=True):
+                    record = {
+                        "branch": branch,
+                        "prompt_messages": prompt_messages,
+                        "messages": episode.messages,
+                        "grade": grade_episode(episode),
+                    }
+                    handle.write(json.dumps(record) + "\n")
+                print(f"branch {branch}/{args.branches} played", flush=True)
     if args.paired_with:
         report["comparison"] = compare_runs(json.loads(args.paired_with.read_text())["grades"], report["grades"])
     if args.general_panel:

@@ -1,0 +1,44 @@
+# Launch: python scripts/training/grpo/offline.py <this config> --model_name_or_path=<the merged self-distilled model>
+
+model_name_or_path: unsloth/gpt-oss-20b-BF16
+moe_balancing: none
+dataset: rickyli888/ft-gpt-oss-proactive-grpo
+tools_field: tools
+reasoning_effort_field: reasoning_effort
+test_size: 0.02
+
+attn_implementation: eager
+reset_sinks: false
+
+chat_template: jinja-templates/gpt-oss/gpt-oss-harmony.jinja
+force_chat_template: true
+
+advantage_method: z_norm
+loss_type: grpo
+kl_beta: 0.5
+min_log_prob: -2.0
+drop_degenerate_groups: true
+max_prompt_length: 8192
+max_completion_length: 2048
+
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_target_modules:
+- q_proj
+- k_proj
+- v_proj
+- o_proj
+
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 32
+learning_rate: 5.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 5
+num_train_epochs: 1
+logging_steps: 1
+save_strategy: epoch
+eval_strategy: "no"
+generate_eval_examples: false
+
+output_dir: checkpoints/offline-grpo-gptoss-20b-proactive-lora

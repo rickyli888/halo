@@ -1,9 +1,10 @@
 """Run the proactive-workspace steps as HuggingFace Jobs on one H200: ``eval`` (HF generate in the Halo Hopper
 image), ``vllm`` (vllm_eval.sh in Halo's vLLM image: rollouts with ``--hint``, or the eval), ``train`` (the
-self-distill script in the Halo image), and ``tests`` (ruff and the CPU tests, on a CPU flavor). The job runs this
+self-distill script in the Halo image), ``grpo`` (offline GRPO on the merge of an adapter), and ``tests`` (ruff and the CPU tests, on a CPU flavor). The job runs this
 checkout's tracked and new files, synced to a bucket and mounted read-only, and writes ``<bucket>/ft-gpt-oss/<run>/``.
 Everything after ``--`` goes to the step's script: proactive_eval.py's arguments for ``eval``, the model then
-proactive_eval.py's arguments for ``vllm``, the recipe then its overrides for ``train``. HF_TOKEN comes from this
+proactive_eval.py's arguments for ``vllm``, the recipe then its overrides for ``train``, the adapter directory, the
+recipe and its overrides for ``grpo``. HF_TOKEN comes from this
 environment (macOS Keychain).
 
     HF_TOKEN=$(security find-generic-password -a "$USER" -s HF_TOKEN -w) \\
@@ -32,9 +33,17 @@ VLLM_IMAGE = "public.ecr.aws/whitecircle/halo@sha256:d52223b873a9e58f281591b1fb1
 CHECKOUT = "/ft"
 OUTPUTS = "/outputs"
 EVAL_SCRIPT = "scripts/proactive_workspace/proactive_eval.py"
-FLAVORS = {"eval": "h200", "vllm": "h200", "anchors": "h200", "train": "h200", "tests": "cpu-upgrade"}
-IMAGES = {"eval": HALO_IMAGE, "vllm": VLLM_IMAGE, "anchors": VLLM_IMAGE, "train": HALO_IMAGE, "tests": HALO_IMAGE}
+FLAVORS = {"eval": "h200", "vllm": "h200", "anchors": "h200", "train": "h200", "grpo": "h200", "tests": "cpu-upgrade"}
+IMAGES = {
+    "eval": HALO_IMAGE,
+    "vllm": VLLM_IMAGE,
+    "anchors": VLLM_IMAGE,
+    "train": HALO_IMAGE,
+    "grpo": HALO_IMAGE,
+    "tests": HALO_IMAGE,
+}
 SELF_DISTILL_SCRIPT = "scripts/training/distillation/self_distill.py"
+OFFLINE_GRPO_SCRIPT = "scripts/training/grpo/offline.py"
 # The job's scratch: /scratch is the large local disk on GPU flavors; elsewhere /tmp.
 PREAMBLE = (
     'set -euo pipefail; D=/scratch; [ -d $D ] || D=/tmp; mkdir -p $D/hf $D/tmp "$OUT"; '
@@ -104,6 +113,18 @@ def build_command(step: str, eval_args: Sequence[str]) -> str:
             'if [ "${EXPORT_MODEL:-0}" = 1 ]; then '
             "hf buckets sync $last $OUT_URI/model --exclude 'optimizer*' --exclude 'scheduler*' "
             "--exclude 'rng_state*' --exclude 'resume_adapter/*'; hf buckets ls ${OUT_URI#hf://buckets/}/model; fi"
+        )
+    if step == "grpo":
+        adapter, recipe, *overrides = shlex.split(eval_args)
+        return PREAMBLE + (
+            f"python scripts/after_training/merge_peft_adapters.py --adapter_dir {shlex.quote(adapter)} "
+            "--output_dir $D/merged --streaming; "
+            f'sed "s|^dataset: .*|dataset: $DATASET|" {shlex.quote(recipe)} > $D/recipe.yaml; '
+            f"python {OFFLINE_GRPO_SCRIPT} $D/recipe.yaml --model_name_or_path=$D/merged {shlex.join(overrides)} "
+            "--output_dir=$D/checkpoint 2>&1 | tee $OUT/train.log; "
+            "last=$(ls -d $D/checkpoint/checkpoint-* | sort -t- -k2 -n | tail -1); ls -la $last; "
+            "hf buckets sync $last $OUT_URI/adapter --exclude 'optimizer*' --exclude 'rng_state*'; "
+            "hf buckets ls ${OUT_URI#hf://buckets/}/adapter"
         )
     raise ValueError(f"unknown step {step!r}; pick one of {', '.join(FLAVORS)}")
 

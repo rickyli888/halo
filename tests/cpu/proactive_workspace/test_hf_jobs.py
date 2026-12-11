@@ -51,6 +51,14 @@ def test_tests_job_records_every_exit_code():
     assert command.count("tee -a $OUT/status.txt") == 4
 
 
+def test_grpo_step_trains_on_the_merged_adapter_and_uploads_only_the_new_one():
+    command = build_command("grpo", ["/outputs/sd/adapter", "recipe.yaml", "--max_steps=2"])
+    assert "--adapter_dir /outputs/sd/adapter --output_dir $D/merged --streaming" in command
+    assert "offline.py $D/recipe.yaml --model_name_or_path=$D/merged --max_steps=2 --output_dir=$D/checkpoint" in command
+    assert "hf buckets sync $last $OUT_URI/adapter" in command
+    assert "$D/merged $OUT_URI" not in command
+
+
 def test_unknown_step_is_refused():
     with pytest.raises(ValueError, match="unknown step"):
         build_command("deploy", [])
