@@ -8,10 +8,13 @@ import torch.nn.functional as F
 
 from halo.distributed.expert_parallel.moe_layer.layer import EPMoELayerBase
 from halo.kernels.fused_glu import GluCombine, fused_glu_enabled
+from halo.kernels.gpt_oss_experts import BiasedPackedGLU, BiasedWeightedUnpermute
+from halo.kernels.grouped_mm import grouped_mm
 from halo.kernels.moe_permute import MoEExpertBiasGather
 from halo.models.moe.balancing import BALANCING_BIASES_ATTR
 from halo.models.moe.expert_layout import split_interleaved_gate_up
 from halo.models.moe.family_specs import GPT_OSS
+from halo.runtime.ranks import is_multi_rank_run
 
 
 class EPGptOssMoELayer(EPMoELayerBase):
@@ -26,6 +29,7 @@ class EPGptOssMoELayer(EPMoELayerBase):
         """GptOss latches its own interleaved clamped-SwiGLU combine instead of an activation. ``alpha`` and ``limit``
         are attributes, since a substituted default corrupts every expert's clamp."""
         self._gptoss_glu = GluCombine.gptoss(experts.alpha, experts.limit)
+        self._packed_gate_up: dict[str, torch.Tensor] = {}
 
     def _adopt_expert_params(self, experts: nn.Module, weights_already_sharded: bool = False):
         """``gate_up_proj`` is interleaved ``[g0,u0,g1,u1,...]``. Grouped GEMM and ETP store it de-interleaved, because
@@ -135,6 +139,47 @@ class EPGptOssMoELayer(EPMoELayerBase):
 
     def _deinterleaved_gate_up_attrs(self) -> tuple[str, str]:
         return ("gate_proj_gmm", "up_proj_gmm") if hasattr(self, "gate_proj_gmm") else ("gate_proj", "up_proj")
+
+    def _runs_frozen_experts(self, tokens: torch.Tensor, dtype: torch.dtype) -> bool:
+        if not tokens.is_cuda or not fused_glu_enabled() or is_multi_rank_run():
+            return False
+        if self._expert_lora_attrs or (self._lowp is not None and self._lowp.enabled):
+            return False
+        params = dict(self._base_expert_named_params())
+        if "gate_proj_gmm_bias" not in params or "down_proj_bias" not in params:
+            return False
+        return not any(param.requires_grad or param.dtype != dtype for param in params.values())
+
+    def _rebind_to_packed_gate_up(self, suffix: str) -> torch.Tensor:
+        gate, up = getattr(self, f"gate_proj_gmm{suffix}"), getattr(self, f"up_proj_gmm{suffix}")
+        packed = self._packed_gate_up.get(suffix)
+        if packed is None or packed.data_ptr() != gate.data_ptr():
+            with torch.inference_mode(False):
+                packed = torch.cat([gate.data, up.data], dim=-1)
+            gate.data, up.data = packed.chunk(2, dim=-1)
+            self._packed_gate_up[suffix] = packed
+        return packed
+
+    def _compute_experts_grouped(
+        self,
+        tokens: torch.Tensor,
+        experts: torch.Tensor,
+        weights: torch.Tensor,
+        output_dtype: torch.dtype,
+        *,
+        recv_counts: tuple[int, ...] | None,
+    ) -> torch.Tensor:
+        if not self._runs_frozen_experts(tokens, output_dtype):
+            return super()._compute_experts_grouped(tokens, experts, weights, output_dtype, recv_counts=recv_counts)
+        sorted_tokens, offs, sorted_token_idx, sorted_weights, expert_ids, inv_map = self._sort_tokens_for_grouped_mm(
+            tokens, experts, weights, recv_counts=recv_counts
+        )
+        gate_up = grouped_mm(sorted_tokens, self._rebind_to_packed_gate_up(""), offs=offs)
+        gated = BiasedPackedGLU.apply(gate_up, self._rebind_to_packed_gate_up("_bias"), expert_ids, self._gptoss_glu)
+        expert_out = grouped_mm(gated, self.down_proj, offs=offs)
+        return BiasedWeightedUnpermute.apply(
+            expert_out, sorted_weights.to(output_dtype), self.down_proj_bias, expert_ids, sorted_token_idx, inv_map
+        )
 
     def _grouped_expert_ffn(
         self,
