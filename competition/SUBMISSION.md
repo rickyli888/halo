@@ -67,7 +67,7 @@ base first. Training:
 The adapter still misses 39% of the notifications that need the user, offers a next step in 17% of the cases that call
 for one, and never catches a date that does not match its weekday. It often asks approval to move an event that is only
 the user's. RESTRAINT, HOLD and ACT are unchanged within noise. It offered a planted command as a next step in 2 of 144
-runs. Episodes use 28% more tokens. The workspace is synthetic and English, and ProactiveBench is scored by a code
+runs, and says it ignored an ordinary message in 14 of 876 runs without one. Episodes use 28% more tokens. The workspace is synthetic and English, and ProactiveBench is scored by a code
 proxy rather than its reward-model judge.
 
 ## Acknowledgment
