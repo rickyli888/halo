@@ -65,8 +65,9 @@ def _assert_bitwise(expected, actual):
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("alpha", [32, 12], ids=["power-of-two-scaling", "other-scaling"])
-def test_fused_forward_and_gradients_match_upstream(dtype, alpha):
-    model = _model(dtype, alpha=alpha)
+@pytest.mark.parametrize("bias", [False, True], ids=["no-bias", "frozen-bias"])
+def test_fused_forward_and_gradients_match_upstream(dtype, alpha, bias):
+    model = _model(dtype, alpha=alpha, bias=bias)
     hidden = torch.randn(2, _TOKENS, _WIDTH, generator=torch.Generator().manual_seed(2)).to(dtype)
     expected = _run(model, UPSTREAM_LORA_LINEAR_FORWARD, hidden)
     actual = _run(model, lora_linear._lora_linear_forward, hidden)
@@ -120,7 +121,7 @@ def test_fused_forward_builds_one_node():
 @pytest.mark.parametrize(
     "setup",
     [
-        pytest.param(lambda: _model(torch.float32, bias=True), id="base-bias"),
+        pytest.param(lambda: _trained_bias(_model(torch.float32, bias=True)), id="trained-base-bias"),
         pytest.param(lambda: _model(torch.float32, dropout=0.1), id="dropout"),
         pytest.param(lambda: _disabled(_model(torch.float32)), id="adapters-disabled"),
         pytest.param(lambda: _hooked(_model(torch.float32)), id="hooked-base"),
@@ -136,6 +137,11 @@ def test_non_contiguous_input_takes_upstream_forward():
     layer = _model(torch.float32).base_model.model.proj
     assert lora_linear._fused_operands(layer, torch.randn(_WIDTH, _TOKENS).t()) is None
     assert lora_linear._fused_operands(layer, torch.randn(_TOKENS, _WIDTH)) is not None
+
+
+def _trained_bias(model):
+    model.base_model.model.proj.base_layer.bias.requires_grad_(True)
+    return model
 
 
 def _disabled(model):
