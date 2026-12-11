@@ -169,8 +169,8 @@ agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
 notes: ""           # free form: anything else the judges should know
 limitations: >-
   Measured on one B300 only. The relative flash kernel runs on Blackwell GPUs; others keep FlexAttention. Captured
-  graphs cover single-GPU SFT of Inkling 2. Every new input shape captures again, so a step at a length not seen before
-  is slower than on the base commit, and data whose lengths keep changing should set HALO_FORWARD_GRAPHS=0. The far keys
+  graphs cover single-GPU SFT of Inkling 2 and help only where a batch's shape repeats. The attention kernels compile the
+  first time some lengths appear, so the first steps over new lengths can be slower than on the base commit. The far keys
   run on FlashAttention 4 only past 2,048 tokens on unpacked, unpadded rows.
 # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
