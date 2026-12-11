@@ -11,6 +11,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from liger_kernel.transformers import LigerCrossEntropyLoss
 from liger_kernel.transformers.functional import liger_fused_linear_cross_entropy
+from liger_kernel.transformers.model import loss_utils as liger_loss_utils
 from liger_kernel.transformers.model.loss_utils import LigerForCausalLMLoss, unpack_cross_entropy_result
 from liger_kernel.transformers.model.output_classes import LigerMoeCausalLMOutputWithPast
 from transformers.loss import loss_utils
@@ -99,6 +100,42 @@ class _AttributeOverride:
 _LOSS_UTILS_NN = _AttributeOverride(
     nn, functional=_AttributeOverride(nn.functional, cross_entropy=liger_cross_entropy)
 )
+
+
+_LIGER_FUSED_LOSS = liger_loss_utils.fixed_fused_linear_cross_entropy
+
+
+@functools.wraps(_LIGER_FUSED_LOSS)
+def _supervised_rows_fused_loss(
+    hidden_states: torch.Tensor,
+    lm_head_weight: torch.Tensor,
+    target: torch.Tensor,
+    num_items_in_batch: int | None = None,
+    ignore_index: int = LABEL_IGNORE_INDEX,
+    *args,
+    return_predicted_tokens: bool = False,
+    **kwargs,
+):
+    """Liger's fused loss, which projects every row, over the supervised ones. Reads their count on the host."""
+    if not return_predicted_tokens:  # one prediction per row
+        supervised = (target != ignore_index).nonzero().squeeze(-1)
+        if 0 < supervised.numel() < target.numel():
+            hidden_states, target = hidden_states.index_select(0, supervised), target[supervised]
+    return _LIGER_FUSED_LOSS(
+        hidden_states,
+        lm_head_weight,
+        target,
+        num_items_in_batch,
+        ignore_index,
+        *args,
+        return_predicted_tokens=return_predicted_tokens,
+        **kwargs,
+    )
+
+
+def patch_fused_loss_supervised_rows() -> None:
+    """Route every ``LigerForCausalLMLoss`` through :func:`_supervised_rows_fused_loss`. Idempotent."""
+    liger_loss_utils.fixed_fused_linear_cross_entropy = _supervised_rows_fused_loss
 
 
 def patch_loss_utils_cross_entropy() -> None:

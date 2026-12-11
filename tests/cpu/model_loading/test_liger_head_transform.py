@@ -7,6 +7,7 @@ import types
 
 import pytest
 import torch
+import torch.nn.functional as F
 from transformers import (
     Cohere2Config,
     Cohere2ForCausalLM,
@@ -107,6 +108,30 @@ def _batch(model) -> tuple[torch.Tensor, torch.Tensor]:
     labels = input_ids.clone()
     labels[:, :3] = -100
     return input_ids, labels
+
+
+@pytest.mark.parametrize("num_items", [None, 5], ids=["mean", "window-count"])
+def test_the_fused_loss_projects_only_supervised_rows(num_items, monkeypatch):
+    projected = []
+
+    def torch_fused_loss(hidden, weight, target, num_items_in_batch, ignore_index, **kwargs):
+        projected.append(hidden.shape[0])
+        total = F.cross_entropy(hidden @ weight.T, target, ignore_index=ignore_index, reduction="sum")
+        return total / ((target != ignore_index).sum() if num_items_in_batch is None else num_items_in_batch)
+
+    monkeypatch.setattr(cross_entropy, "_LIGER_FUSED_LOSS", torch_fused_loss)
+    torch.manual_seed(0)
+    weight = torch.randn(11, 8)
+    target = torch.tensor([3, -100, 0, -100, 10, 7])
+    hidden = torch.randn(6, 8, requires_grad=True)
+    reference = hidden.detach().clone().requires_grad_()
+    loss = cross_entropy._supervised_rows_fused_loss(hidden, weight, target, num_items)
+    loss.backward()
+    expected = torch_fused_loss(reference, weight, target, num_items, -100)
+    expected.backward()
+    assert projected == [4, 6]
+    torch.testing.assert_close(loss, expected)
+    torch.testing.assert_close(hidden.grad, reference.grad)
 
 
 @pytest.mark.parametrize("family", ["cohere2", "cohere2_moe"])
