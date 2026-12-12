@@ -15,8 +15,8 @@ update this file in the same commit as the manifest, and state no number here th
 
 ## What changed and why
 
-Inkling 2 adds a learned logit per relative position and a sink per query to its attention scores, and no flash kernel
-takes either, so Halo trains it on compiled FlexAttention. We add a Triton flash kernel that takes both
+Inkling 2 adds a learned logit per relative position and a sink per query to its attention scores. Halo's flash kernels
+take neither, so it trains Inkling 2 on compiled FlexAttention. I add a Triton flash kernel that takes both
 (`halo/kernels/relative_flash_attention.py`); past the relative extent the scores are plain causal attention, so
 FlashAttention 4 runs the far keys. The model's residuals, short convolutions, clips and gates each become one kernel
 per direction. The loss splits the frozen head at a multiple of 8 rows, which keeps its matrix products on the fast
@@ -33,7 +33,7 @@ and `halo/trainers/forward_graphs.py` replays the backbone from CUDA graphs thro
 python scripts/benchmarks/reference/compare.py measure inkling2-mini-sft-lora-1gpu --point 4096x1
 ```
 
-One B300, on this branch and on `base_commit`. <!-- minutes: from the scored run -->
+One B300, on this branch and on `base_commit`, about 2 minutes each.
 
 ## What it builds on
 

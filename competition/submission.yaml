@@ -35,9 +35,9 @@ title: "Inkling-2-Mini LoRA on one GPU: flash attention for relative logits, and
 
 # What you changed, where, and why it is better. Anyone can read it once you push this file to your public fork.
 description: >-
-  Inkling 2 trained on compiled FlexAttention, eager block attention and a fully recomputed forward, because no flash
-  kernel takes its relative logits and sinks. We add a Triton flash kernel that does (with FlashAttention 4 on the far
-  keys), one kernel per direction for its residuals, convolutions, clips and gates, a fused loss that splits the frozen
+  Inkling 2 trained on compiled FlexAttention, eager block attention and a fully recomputed forward, because Halo's flash
+  kernels take neither its relative logits nor its sinks. I add a Triton flash kernel that takes both (with
+  FlashAttention 4 on the far keys), one kernel per direction for its residuals, convolutions, clips and gates, a fused loss that splits the frozen
   head so its matrix products stay fast, a cache that skips recomputation while memory allows, and CUDA graphs that
   replay the backbone through reentrant checkpointing. Each is on by default and covered by tests; the kernels live in
   halo/kernels and the family wiring in halo/models/families/inkling2.py.
@@ -64,7 +64,7 @@ run:
   config: "scripts/benchmarks/reference/configs/inkling2-mini-sft-lora-1gpu.yaml"        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
   hardware: "B300"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: null     # how long the command takes on that hardware
+  minutes: 2        # how long the command takes on that hardware
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
