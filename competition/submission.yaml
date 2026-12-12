@@ -126,7 +126,7 @@ finetune:
   generated_with: ["OpenRouter: thinkingmachines/inkling-2-mini", "OpenRouter: thinkingmachines/inkling-2-small"]    # models that generated the data, each as "<service>: <model>"
   eval_command: "bash scripts/constraint_following/vllm_eval.sh thinkingmachines/Inkling-2-Mini --tasks scripts/constraint_following/eval_data/eval_tasks.jsonl --out /tmp/ft-inkling/eval --seeds 0 1 2 --panel scripts/constraint_following/eval_data/general_panel.jsonl"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
   eval_data: "scripts/constraint_following/eval_data/eval_tasks.jsonl (176 tasks, built by cli.py build --split eval --per_document 4 from 44 held-out pages) and scripts/constraint_following/eval_data/general_panel.jsonl (100 seeded items each of GSM8K test, MMLU test and IFEval)"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
-  post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
+  post: "https://x.com/fintech_pooper/status/2131777143667625993"              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
 # ------------------------------------------------------------------------------------------------------------
