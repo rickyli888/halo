@@ -172,7 +172,7 @@ final_review: true
 #   3. Upload the archive to a Hugging Face repository, public by your final submission, and list its
 #      https://huggingface.co/ address here. An archive under 10 MB can be committed instead: list its path,
 #      for example trajectories.tar.gz.
-trajectories: []
+trajectories: ["https://huggingface.co/datasets/rickyli888/halo-trajectories"]
 builds_on: ["openai/gpt-oss-20b (Apache-2.0), as the bf16 copy unsloth/gpt-oss-20b-BF16", "Berkeley Function Calling Leaderboard v3 data (gorilla-llm, Apache-2.0), eval only", "GSM8K (openai/gsm8k, MIT): test split for eval, train split for anchor rows", "ProactiveBench test events (thunlp/ProactiveAgent, Apache-2.0), eval only"]       # anyone else's published work you reused. You only get credit for what you add on top.
 writeup: "https://rickyli888-gpt-oss-proactive-writeup.static.hf.space"         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
