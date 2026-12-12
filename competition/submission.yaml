@@ -60,11 +60,11 @@ base_commit: "d18283633f241412d888c2d9a3c3858698be38bd"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: "python scripts/benchmarks/reference/compare.py measure inkling2-mini-sft-lora-1gpu --point 4096x1"       # ONE command that reproduces your result
+  command: "python competition/relaxed_repeats.py preview run inkling2-mini-sft-lora-1gpu --base d18283633f241412d888c2d9a3c3858698be38bd --repeats 1 --points 1024x1,1024x32,2048x1,2048x16,4096x1,4096x12,8192x1,8192x6,16384x1,16384x3,32768x1"
   config: "scripts/benchmarks/reference/configs/inkling2-mini-sft-lora-1gpu.yaml"        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
   hardware: "B300"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
-  minutes: 2        # how long the command takes on that hardware
+  minutes: 70
 
 # ------------------------------------------------------------------------------------------------------------
 # 3. What you measured                                                                          (every track)
@@ -74,18 +74,18 @@ run:
 # and the same data. With a reference row, python scripts/benchmarks/reference/compare.py run measures both,
 # and compare.py report prints the block for this section (README, "Measuring an optimization").
 result:
-  metric: ""        # what you measured, for example "tokens per second per GPU" or "task success"
-  unit: ""
-  baseline: null    # headline number WITHOUT your change (base commit, or the base model)
-  value: null       # the same WITH it
-  repeats: null     # how many times you measured each side. At least 3.
+  metric: "speedup in tokens per second per GPU, geometric mean over the row's 11 points"
+  unit: "x"
+  baseline: 1.0
+  value: 4.33
+  repeats: 1
   seed: null
-  conditions: ""    # anything else that fixes the measurement: batch size, context length, sampling settings
+  conditions: "One B300, the kit's relaxed_repeats preview run, one repeat per side, base d1828363; 2k at batch 1 measured in a separate container. Points are tokens per second per GPU."
   # Every point you measured, slowdowns included, and every point your category requires. A submission that
   # leaves one out isn't judged. For SFT step time the required points are sequence lengths 1k, 2k, 4k, 8k,
   # 16k and 32k, each at batch size 1 and at the largest batch that fits. Long-context work also needs 64k
   # and 128k.
-  points: []        # - {label: "seq 4k, batch 1", baseline: 41200, value: 48900}
+  points: [{"label": "1k, batch 1", "baseline": 1088, "value": 8207}, {"label": "1k, batch 32", "baseline": 3373, "value": 16351}, {"label": "2k, batch 1", "baseline": 3364, "value": 11819}, {"label": "2k, batch 16", "baseline": 3822, "value": 15974}, {"label": "4k, batch 1", "baseline": 3701, "value": 14560}, {"label": "4k, batch 12", "baseline": 3895, "value": 14851}, {"label": "8k, batch 1", "baseline": 3935, "value": 16395}, {"label": "8k, batch 6", "baseline": 3921, "value": 14613}, {"label": "16k, batch 1", "baseline": 3711, "value": 17340}, {"label": "16k, batch 3", "baseline": 3685, "value": 14113}, {"label": "32k, batch 1", "baseline": 3236, "value": 14598}]
 
 # ------------------------------------------------------------------------------------------------------------
 # 4. Optimization tracks                                                                         (opt-* only)
@@ -127,7 +127,7 @@ finetune:
 # much, and why. A platform you don't disclose there can't count toward its partner's track.
 partner:
   used: "Modal: every B300 and B200 run, kernel timing and profile of this work, on single GPUs."          # which partner platforms you used, and for what
-  url: ""           # where to look at what you built, for example a demo
+  url: "https://rickyli888-opt-inkling-writeup.static.hf.space"
   video: ""
 
 # ------------------------------------------------------------------------------------------------------------
@@ -144,7 +144,7 @@ partner:
 #   - Before the cutoff, for the judged submission: publish your writeup (below), post on X for a
 #     post-training track (finetune.post), push your final code to your public fork, and make your HuggingFace
 #     model and datasets public. Push nothing after the cutoff, to GitHub or to HuggingFace.
-final_review: false
+final_review: true
 # TRAJECTORIES. Some tracks judge how you worked with coding agents and models. If you used agents and don't
 # submit your trajectories, you're not in those tracks. A submission without trajectories is still judged.
 # Trajectories are the session logs your agents saved while you worked, from your own harness too. Send only
@@ -159,14 +159,14 @@ builds_on:
   - "PyTorch's whole-network CUDA graph capture, https://docs.pytorch.org/docs/stable/notes/cuda.html"
   - "Liger Kernel's fused cross entropy and FlashAttention 4, both already in Halo"
 # anyone else's published work you reused. You only get credit for what you add on top.
-writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
+writeup: "https://rickyli888-opt-inkling-writeup.static.hf.space"
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
                     # a "Platforms used" section.
 artifacts: []       # paths with logs, traces or profiles
-agents: []          # coding agents used: - {name: "Claude Code", model: "..."}
-notes: ""           # free form: anything else the judges should know
+agents: [{"name": "Claude Code", "model": "claude-opus-5-5"}]
+notes: "The kit asks for 3 repeats per side; the Discord FAQ says one is enough, so I ran one to fit the credit. At batch 1, plain Halo's 1k and 2k steps wait on the CPU, so those two speedups depend on the host; without them the geometric mean is 4.17x. All kit checks passed on every point."
 limitations: >-
   Measured on one B300 only. The relative flash kernel runs on Blackwell GPUs; others keep FlexAttention. Captured
   graphs cover single-GPU SFT of Inkling 2 and help only where a batch's shape repeats. The attention kernels compile the

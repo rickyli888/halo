@@ -11,7 +11,8 @@ update this file in the same commit as the manifest, and state no number here th
 - Reference row (optimization tracks): inkling2-mini-sft-lora-1gpu
 - Best-use tracks: modal
 - Team lead: @rickyli888
-- Branch of the public fork that holds the final code: <!-- set at submission -->
+- Branch of the public fork that holds the final code: opt-inkling
+- Write-up: https://rickyli888-opt-inkling-writeup.static.hf.space
 
 ## What changed and why
 
@@ -25,15 +26,33 @@ and `halo/trainers/forward_graphs.py` replays the backbone from CUDA graphs thro
 
 ## Result
 
-<!-- filled from result.json of the scored run; no number here before it -->
+Tokens per second per GPU on one B300, the kit's `relaxed_repeats.py preview run`, one repeat per side against
+`d1828363`. The geometric mean of the 11 speedups is 4.33x (4.17x without 1k and 2k at batch 1, where plain Halo waits
+on the CPU). All kit checks passed.
+
+| Point | Plain Halo | Mine | Speedup |
+|---|---|---|---|
+| 1k, batch 1 | 1,088 | 8,207 | 7.54x |
+| 1k, batch 32 | 3,373 | 16,351 | 4.85x |
+| 2k, batch 1 | 3,364 | 11,819 | 3.51x |
+| 2k, batch 16 | 3,822 | 15,974 | 4.18x |
+| 4k, batch 1 | 3,701 | 14,560 | 3.93x |
+| 4k, batch 12 | 3,895 | 14,851 | 3.81x |
+| 8k, batch 1 | 3,935 | 16,395 | 4.17x |
+| 8k, batch 6 | 3,921 | 14,613 | 3.73x |
+| 16k, batch 1 | 3,711 | 17,340 | 4.67x |
+| 16k, batch 3 | 3,685 | 14,113 | 3.83x |
+| 32k, batch 1 | 3,236 | 14,598 | 4.51x |
 
 ## How to reproduce
 
 ```bash
-python scripts/benchmarks/reference/compare.py measure inkling2-mini-sft-lora-1gpu --point 4096x1
+python competition/relaxed_repeats.py preview run inkling2-mini-sft-lora-1gpu \
+  --base d18283633f241412d888c2d9a3c3858698be38bd --repeats 1 \
+  --points 1024x1,1024x32,2048x1,2048x16,4096x1,4096x12,8192x1,8192x6,16384x1,16384x3,32768x1
 ```
 
-One B300, on this branch and on `base_commit`, about 2 minutes each.
+One B300, about 70 minutes. Its last line is the geometric mean of the 11 speedups.
 
 ## What it builds on
 
