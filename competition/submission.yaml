@@ -136,7 +136,7 @@ finetune:
 # much, and why. A platform you don't disclose there can't count toward its partner's track.
 partner:
   used: "OpenRouter: 17,477 sampled answers of Inkling 2 Mini and the answers of Inkling 2 Small that make up every training row, about $9.71 of credit in all (scripts/constraint_following/cli.py generate). Firecrawl, called through Composio: scraped the 320 openly licensed web pages that every training and eval task is written on (scripts/constraint_following/documents.py)."          # which partner platforms you used, and for what
-  url: ""           # where to look at what you built, for example a demo
+  url: "https://rickyli888-inkling-constraints-writeup.static.hf.space"           # where to look at what you built, for example a demo
   video: ""
 
 # ------------------------------------------------------------------------------------------------------------
@@ -153,7 +153,7 @@ partner:
 #   - Before the cutoff, for the judged submission: publish your writeup (below), post on X for a
 #     post-training track (finetune.post), push your final code to your public fork, and make your HuggingFace
 #     model and datasets public. Push nothing after the cutoff, to GitHub or to HuggingFace.
-final_review: false
+final_review: true
 # TRAJECTORIES. Some tracks judge how you worked with coding agents and models. If you used agents and don't
 # submit your trajectories, you're not in those tracks. A submission without trajectories is still judged.
 # Trajectories are the session logs your agents saved while you worked, from your own harness too. Send only
@@ -165,7 +165,7 @@ final_review: false
 #      for example trajectories.tar.gz.
 trajectories: []
 builds_on: ["thinkingmachines/Inkling-2-Mini (Apache-2.0), the base model, and thinkingmachines/Inkling-2-Small (Apache-2.0), which wrote 78 of the training answers", "320 web pages under open licences (CC0, CC BY, CC BY-SA, OGL, MIT, Apache-2.0 or US public domain), listed with their URLs in the dataset", "GSM8K (openai/gsm8k, MIT), eval only", "MMLU (cais/mmlu, MIT), eval only", "IFEval (google/IFEval, Apache-2.0) scored with lm_eval (MIT), eval only"]       # anyone else's published work you reused. You only get credit for what you add on top.
-writeup: ""         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
+writeup: "https://rickyli888-inkling-constraints-writeup.static.hf.space"         # address of your writeup on your HuggingFace Space or on Lovable, open to anyone
                     # without signing in. Required with final_review: true. Keep it online until results
                     # are out. Cover: what you did and why, method, results, how to
                     # reproduce, third-party materials, your team lead (Team lead: @your-github-handle), and
@@ -173,7 +173,7 @@ writeup: ""         # address of your writeup on your HuggingFace Space or on Lo
 artifacts: ["scripts/constraint_following/results"]       # paths with logs, traces or profiles
 agents: [{name: "Claude Code", model: "claude-opus-5-5"}]          # coding agents used: - {name: "Claude Code", model: "..."}
 notes: "eval_command scores the base model; to score the trained one, put finetune.checkpoint in place of thinkingmachines/Inkling-2-Mini: vLLM serves no LoRA on Mini, so vllm_eval.sh first merges the adapter into the release on local disk. It runs in the vLLM image vllm/vllm-openai@sha256:6c27307dbe2b3a583956105529245b6a5d06c69c8892f538a049468321ca06d2. The general panel is scored with python3 scripts/constraint_following/general_panel.py score --panel scripts/constraint_following/eval_data/general_panel.jsonl --answers /tmp/ft-inkling/eval/general-answers.jsonl, which needs lm_eval[ifeval]==0.4.9 and transformers==4.46.3. Two SFT adapters were scored on these 176 tasks, and the better of the two is submitted: the other, trained on 1,794 answers to the tasks Mini passes at most 5 times in 8, scored 0.581 strict (95% CI of its difference from the base -0.057 to +0.038). A DPO run from the base on 450 pairs did not change the model and was not scored. Every GPU step of the reported result ran on Hugging Face Jobs through scripts/constraint_following/hf_jobs.py."           # free form: anything else the judges should know
-limitations: "The strict gain is within noise (95% CI -2.3 to +6.8 pp) and answers cut off at the token limit rise from 2 to 9 of 528: the trained model more often counts words or sentences in its reasoning until it runs out of tokens. Halo trains over the experts dequantized to bf16 while vLLM serves them in NVFP4. The eval has 176 tasks on 44 pages, English only, with rules from our own checker set rather than an external benchmark. The general panel is one seed of 100 items per set: none of its differences is significant, but every MMLU change goes against the adapter (4 base-only vs 0, McNemar p = 0.125)."     # free form: where it does not help, what it costs, what you did not test
+limitations: "The strict gain is within noise (95% CI -2.3 to +6.8 pp) and answers cut off at the token limit rise from 2 to 9 of 528: the trained model more often counts words or sentences in its reasoning until it runs out of tokens. Halo trains over the experts dequantized to bf16 while vLLM serves them in NVFP4. The eval has 176 tasks on 44 pages, English only, with rules from my own checker set rather than an external benchmark. The general panel is one seed of 100 items per set: none of its differences is significant, but every MMLU change goes against the adapter (4 base-only vs 0, McNemar p = 0.125)."     # free form: where it does not help, what it costs, what you did not test
 # Name the exact model you worked on as `model` under `extra`, by its Hub ID: submissions are compared on the same
 # model and GPU type. If you measured with a reference row, also name it as `reference_row`.
 # Every value under `extra` is a quoted string.

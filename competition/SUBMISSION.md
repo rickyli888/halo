@@ -61,7 +61,7 @@ vLLM serves no LoRA on Mini, so the script merges the adapter first. Training:
 
 The strict gain is within noise, and answers cut off at the token limit rise: the adapter more often counts words
 or sentences in its reasoning until it runs out of tokens. Halo trains over the experts dequantized to bf16 while
-vLLM serves them in NVFP4. The eval has 176 tasks on 44 pages, English only, scored by our own rule checkers. The
+vLLM serves them in NVFP4. The eval has 176 tasks on 44 pages, English only, scored by my own rule checkers. The
 general panel is one seed of 100 items per set, so it can only catch a large drop.
 
 ## Acknowledgment
